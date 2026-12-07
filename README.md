@@ -1,5 +1,7 @@
 # Videographr
 
+> **Archived research project.** This repository is no longer maintained and is provided "as is", without warranty or support. This project was part of a research project on recording and reflecting on classroom video in teacher education, with explicit consent scopes and evidence boundaries. Alternatives: [Swivl](https://www.swivl.com/), [ELAN](https://archive.mpi.nl/tla/elan), [Transana](https://www.transana.com/). See [Alternatives](#alternatives).
+
 Videographr is a local-first iOS and iPadOS app for preparing, recording, and
 reviewing classroom video. It records session context and scoped consent, captures
 one continuous local take, stores time-linked reflection notes, and exports a
@@ -10,12 +12,12 @@ consent-scoped study package.
 <details>
 <summary>Status and limitations</summary>
 
-Videographr is independent research software for preparing, recording and
-reflecting on classroom video with explicit evidence boundaries. Developed
-independently alongside my main professional work. This source alpha is a
-work in progress and a starting point for methods evaluation and adaptation,
-rather than a finished classroom product. Physical-device capture and
-protection behavior still require validation; no signed app is supplied.
+**Project status: archived research project.** This project was part of a research project
+on recording and reflecting on classroom video in teacher education, with explicit consent
+scopes and evidence boundaries. It is no longer maintained and is provided "as is". Review
+and test it before reuse; you are responsible for adapting it to your needs. Developed
+independently alongside my main professional work. Physical-device capture and protection
+behavior were not validated; no signed app exists.
 
 **Disclaimer for recording and interpretation.** The software does not grant
 recording consent or institutional approval, establish legal compliance, or validate teaching
@@ -48,7 +50,7 @@ The app supports a capture-to-review workflow for educational research and teach
 education. It reports direct technical observations about capture conditions. It
 does not rate teaching, infer learning outcomes, or validate pedagogical constructs.
 
-The source alpha is intended for contributors and methods evaluators using synthetic
+The source is intended for contributors and methods evaluators using synthetic
 material or recordings of consenting adults under an applicable protocol. The
 repository does not authorize the collection of classroom or minor data.
 
@@ -89,7 +91,7 @@ not determine recording readiness, consent, export authority, or reflection cont
 - Experimental output has no human-rater or psychometric validation.
 - No educational-effectiveness study has been completed.
 - Final 1024 by 1024 App Store icon artwork is not present.
-- Stored schemas and interfaces may change during the alpha series.
+- Stored schemas and interfaces are not stable.
 
 ## Requirements
 
@@ -254,6 +256,16 @@ sensitive test material.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing behavior or evidence
 claims. Contributions should include focused tests, preserve the evidence boundary,
 and pass `bash scripts/verify_release.sh`.
+
+## Alternatives
+
+These projects cover the same ground and are maintained.
+
+| Project | What it is | Type | Link |
+| --- | --- | --- | --- |
+| Swivl | Classroom video capture and reflection platform | commercial | [swivl.com](https://www.swivl.com/) |
+| ELAN | Annotation of video and audio recordings | open source | [archive.mpi.nl](https://archive.mpi.nl/tla/elan) |
+| Transana | Qualitative analysis of video and audio data | commercial | [transana.com](https://www.transana.com/) |
 
 ## License
 

@@ -4,6 +4,10 @@ All notable changes to Videographr are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release identifiers
 follow [Semantic Versioning](https://semver.org/).
 
+## [Archived] - 2026-12-07
+
+Archived. The repository is no longer maintained; see ARCHIVE.md.
+
 ## [Unreleased]
 
 - No release candidate is designated.

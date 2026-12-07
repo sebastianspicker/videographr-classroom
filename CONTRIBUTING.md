@@ -1,5 +1,7 @@
 # Contributing
 
+> **This repository is archived.** It no longer accepts issues, pull requests or security reports, and no fixes will be released. You are welcome to fork it; see [ARCHIVE.md](ARCHIVE.md).
+
 Videographr is a source alpha with explicit evidence and data-handling boundaries.
 Changes must preserve those boundaries and include deterministic verification.
 

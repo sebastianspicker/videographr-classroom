@@ -1,5 +1,7 @@
 # Releasing
 
+> Written before the repository was archived. No further release will be made.
+
 This procedure publishes a source-only GitHub prerelease. It does not produce a
 signed IPA, a TestFlight build, an App Store submission, or authorization to
 collect classroom or minor data.
