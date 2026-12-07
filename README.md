@@ -1,6 +1,6 @@
 # Videographr
 
-> **Archived research project.** This repository is no longer maintained and is provided "as is", without warranty or support. This project was part of a research project on recording and reflecting on classroom video in teacher education, with explicit consent scopes and evidence boundaries. Alternatives: [Swivl](https://www.swivl.com/), [ELAN](https://archive.mpi.nl/tla/elan), [Transana](https://www.transana.com/). See [Alternatives](#alternatives).
+> **Archived research project.** This repository is no longer maintained and is provided "as is", without warranty or support. It was part of a research project on recording and reflecting on classroom video in teacher education, with explicit consent scopes and evidence boundaries. Alternatives: [Swivl](https://www.swivl.com/), [ELAN](https://archive.mpi.nl/tla/elan), [Transana](https://www.transana.com/). See [Alternatives](#alternatives).
 
 Videographr is a local-first iOS and iPadOS app for preparing, recording, and
 reviewing classroom video. It records session context and scoped consent, captures
@@ -12,7 +12,7 @@ consent-scoped study package.
 <details>
 <summary>Status and limitations</summary>
 
-**Project status: archived research project.** This project was part of a research project
+**Project status: archived research project.** It was part of a research project
 on recording and reflecting on classroom video in teacher education, with explicit consent
 scopes and evidence boundaries. It is no longer maintained and is provided "as is". Review
 and test it before reuse; you are responsible for adapting it to your needs. Developed
@@ -253,9 +253,9 @@ sensitive test material.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing behavior or evidence
-claims. Contributions should include focused tests, preserve the evidence boundary,
-and pass `bash scripts/verify_release.sh`.
+The repository is archived and does not accept contributions. A fork that changes
+behavior or evidence claims should keep the evidence boundary described in
+[CONTRIBUTING.md](CONTRIBUTING.md) and pass `bash scripts/verify_release.sh`.
 
 ## Alternatives
 
