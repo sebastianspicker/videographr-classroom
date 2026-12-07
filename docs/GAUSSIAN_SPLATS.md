@@ -13,15 +13,20 @@ The comparison control shows the original recorded frame.
 The perspective view keeps three layers visibly apart. A diagonal hatch
 marks screen area without image information: area the camera did not record
 (disocclusion holes, outside the frame) and gaps that open at depth edges.
+
 **Dehnung und Tiefenkanten markieren** tints splats amber where the displayed
 footprint covers more than 1.5 times its recorded area, that is, where the
 view spreads one recorded sample over more screen area, or where a splat sits
 on a depth/occlusion edge. This is a display measure, not a validated error
 estimate. Unmarked areas also rest on estimated depth; they are not shown to be
-accurate. A top-down position map shows the virtual camera against the
+accurate.
+
+A top-down position map shows the virtual camera against the
 recording camera and the assumed display depth range, without exaggeration;
-height is given in words, and the scale is estimated, not measured. A collapsed
-list of discussion prompts supports reflection; it is not an evaluation, and answers are not saved.
+height is given in words, and the scale is estimated, not measured.
+
+A collapsed list of discussion prompts supports reflection; it is not an evaluation,
+and answers are not saved.
 
 Loading reports extraction, model preparation, depth inference and scene assembly.
 Recoverable processing failures offer retry for the same frozen moment. Missing
@@ -40,9 +45,10 @@ Launch first flushes pending session changes; a failed save prevents generation.
 It then rechecks the selected recording and settled paused clock. The request
 freezes the saved protocol and grants; replacing them requires a fresh launch.
 These conditions are checked after queue admission, before extraction/inference,
-before publishing a result, on session
-changes and periodically while viewing. Changing the selected recording or paused
-clock invalidates the result. Closing the sheet, leaving Reflection, a memory
+before publishing a result, on session changes and periodically while viewing. Changing the selected recording or paused
+clock invalidates the result.
+
+Closing the sheet, leaving Reflection, a memory
 warning or making the app inactive clears the displayed scene. Returning to the
 recording leaves playback paused. Canceled native work may finish before releasing
 its temporary buffers; its result is never published.
@@ -66,6 +72,7 @@ The build phase also removes a stale model from a reused build bundle when the
 local model is absent. Core ML compiles the bundled package locally once per app
 process and keeps the loaded model for later generations until memory pressure
 or a memory warning releases it.
+
 Simulator builds use CPU inference: the tested iOS 27 Simulator accelerator
 backend returned an all-zero depth image without an inference error, while the
 CPU path produced valid depth. Physical-device builds keep automatic hardware
@@ -96,13 +103,12 @@ the bundle includes the license and attribution. No model files are modified.
   for unrecorded area, and an optional uncertainty tint colors stretched or
   depth-edge splats amber.
 - `GaussianExplorationSheet.swift` owns the temporary result, comparison,
-  bounded camera controls, position map, legend and discussion prompts. Frame, scene, GPU buffers and the frame texture are
-  discarded on exit.
+  bounded camera controls, position map, legend and discussion prompts. Frame, scene,
+  GPU buffers and the frame texture are discarded on exit.
 
 Camera orbit is bounded to 5 degrees horizontally and 4 degrees vertically
 around an arbitrary display focus at the mid-disparity depth (about 1.04). The
-original translation limits are 0.10 laterally and 0.08 in depth; combined movement still exposes only the
-inferred surface. Reset restores the original camera exactly.
+original translation limits are 0.10 laterally and 0.08 in depth; combined movement still exposes only the inferred surface. Reset restores the original camera exactly.
 
 Each Gaussian is a small disc in the locally estimated depth surface. Its two
 axes follow one grid step along the source columns and rows, including the depth
@@ -149,8 +155,8 @@ at the printed temporary path. Offscreen GPU packing is a test adapter, not an
 execution of the UIKit wrapper.
 
 Package tests, maintained outside this public repository, cover geometry,
-surface-aligned footprints and texture mapping, occlusion edges, invalid inputs, camera bounds and authorization, plus the
-footprint-stretch measure, `GaussianEvidence` and the occlusion-edge flag. The
+surface-aligned footprints and texture mapping, occlusion edges, invalid inputs, camera bounds and authorization,
+plus the footprint-stretch measure, `GaussianEvidence` and the occlusion-edge flag. The
 offscreen render check compares GPU pixels with the CPU reference projection
 along both projected axes, including the bilinear source-texture lookup. It also
 checks that the amber marking changes only marked splats (none in the unmoved
@@ -159,6 +165,7 @@ The shader repeats the `GaussianEvidence` thresholds as literals; change both
 together. Whether the hatch, marking, position map or prompts help learners
 calibrate their claims is untested; see the hypotheses in the teacher-education
 document.
+
 Development checks exercised the production generator on macOS with synthetic
 rotated portrait, unrotated 4:3 and unrotated 16:9 MP4s and the pinned model:
 frame timing, orientation, aspect preservation, finite geometry and source-color
@@ -181,10 +188,9 @@ after consent replacement, paused-clock changes and a memory warning.
 `GAUSSIAN_SNAPSHOT_HOLD_SECONDS=120` holds the generated view for up to two
 minutes for external interaction checks and Simulator screenshots. Allow for
 your test tool's total timeout, including Simulator startup and authentication.
-UIKit
-attachments alone do not prove visible Metal pixels; inspect a compositor
-screenshot too. The synthetic host supplies an active
-scene phase, so real background-transition behavior needs a separate check.
+
+UIKit attachments alone do not prove visible Metal pixels; inspect a compositor
+screenshot too. The synthetic host supplies an active scene phase, so real background-transition behavior needs a separate check.
 
 As of 1 October 2026, before the surface-aligned, texture-sampling renderer
 (3 October 2026), the iOS Simulator build, strict package tests and direct

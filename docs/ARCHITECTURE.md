@@ -245,13 +245,17 @@ For a recording, `AppStore` freezes the applicable authorization, transaction,
 asset, destination, and provenance before AVFoundation starts. Finalized media is
 inspected and attached only to the matching transaction and session. Stale or
 already-terminal transitions are no-ops. Startup reconciliation keeps explicit
-incomplete or unknown outcomes instead of silently reporting success. No capture is in
+incomplete or unknown outcomes instead of silently reporting success.
+
+No capture is in
 flight at startup, so a staged take of an unresolved transaction is treated as
 interrupted and stays in place as `completionUnknown`. Reflect offers to attach it,
 after a consent recheck and media inspection, through the ordinary finalization
 path, or to discard it. A failed attachment returns the media to staging. Staging
 whose session is gone, or whose take is finalized or failed, is removed; staging
-with unreadable session metadata is left in place and reported. Committed
+with unreadable session metadata is left in place and reported.
+
+Committed
 imported assets are recognized from their owning session metadata, so recording
 reconciliation does not mistake them for session-named capture files.
 
@@ -265,7 +269,9 @@ temporal sampling.
 
 Vision requests are reused on the video queue, and fallback results include only
 requests in the successful set. Cached CV never advances research windows and
-becomes unavailable once it ages out. Luminance scratch buffers are reused. Audio
+becomes unavailable once it ages out. Luminance scratch buffers are reused.
+
+Audio
 is metered for every buffer, and peak, maximum per-buffer clipping fraction, and
 dropout evidence are published at up to 10 Hz. Route state updates on route
 changes, and audio-buffer storage grows only as needed.
