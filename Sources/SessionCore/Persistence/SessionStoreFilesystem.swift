@@ -169,18 +169,15 @@ extension SessionStore {
                 mediaID: legacy.secondID
             )
         }
-        let hasReservedEnvelope = [
-            fileName.hasPrefix(Self.deletionQuarantinePrefix), fileName.hasSuffix(Self.movieExtension)
-        ].allSatisfy({ $0 })
-        guard hasReservedEnvelope else { return nil }
+        guard fileName.hasPrefix(Self.deletionQuarantinePrefix), fileName.hasSuffix(Self.movieExtension) else { return nil }
         let body = String(fileName
             .dropFirst(Self.deletionQuarantinePrefix.count)
             .dropLast(Self.movieExtension.count))
-        guard let identities = strictUUIDTriple(from: body) else { return nil }
+        guard let identifiers = canonicalUUIDs(in: body, count: 3) else { return nil }
         return DeletionQuarantineIdentity(
-            sessionID: identities.sessionID,
-            transactionID: identities.transactionID,
-            mediaID: identities.mediaID
+            sessionID: identifiers[1],
+            transactionID: identifiers[0],
+            mediaID: identifiers[2]
         )
     }
 
@@ -188,14 +185,11 @@ extension SessionStore {
         for fileName: String,
         prefix: String
     ) -> (firstID: UUID, secondID: UUID)? {
-        let hasReservedEnvelope = [fileName.hasPrefix(prefix), fileName.hasSuffix(Self.movieExtension)]
-            .allSatisfy({ $0 })
-        guard hasReservedEnvelope else { return nil }
-
+        guard fileName.hasPrefix(prefix), fileName.hasSuffix(Self.movieExtension) else { return nil }
         let body = String(fileName
             .dropFirst(prefix.count)
             .dropLast(Self.movieExtension.count))
-        return strictUUIDPair(from: body).map { (firstID: $0.0, secondID: $0.1) }
+        return canonicalUUIDs(in: body, count: 2).map { (firstID: $0[0], secondID: $0[1]) }
     }
 
     func canonicalRecordingSessionID(for fileName: String) -> UUID? {
@@ -217,17 +211,8 @@ extension SessionStore {
     }
 
     func availableImportCapacity() throws -> Int64? {
-        let values = try rootDirectory.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey
-        ])
-        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
-            return important
-        }
-        if let fallback = values.volumeAvailableCapacity {
-            return Int64(fallback)
-        }
-        return values.volumeAvailableCapacityForImportantUsage
+        if let importCapacityOverride { return importCapacityOverride }
+        return try CaptureCapacity.availableBytes(at: rootDirectory)
     }
 
 }

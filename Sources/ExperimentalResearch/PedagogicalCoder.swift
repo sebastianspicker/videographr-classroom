@@ -31,10 +31,7 @@ struct PedagogicalCodingInput {
         peopleN = max(cv.personCount, cv.faceCount)
         mid = cv.personMidBandOccupancy
         stable = cv.observationStability
-        interaction = signals.framingScore(
-            frame: frame,
-            orientation: OrientationSample(pitchDegrees: 0, rollDegrees: 0)
-        )
+        interaction = signals.framingScore(frame: frame)
         layout = signals.layoutPattern != .unknown ? signals.layoutPattern : scene.layoutPattern
         layoutFit = scene.layoutSignal
         clusteredness = cv.personClusteredness

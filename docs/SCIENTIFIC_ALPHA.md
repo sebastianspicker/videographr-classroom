@@ -20,10 +20,10 @@ quality, learning, or scientific validity.
 
 ## Evidence-safe mode
 
-Evidence-safe mode:
+The app calls this mode "Standardmodus". It:
 
-- reports signal availability, stability, framing, exposure, visible areas, and
-  basic audio levels and routes
+- reports signal availability, stability, tilt, exposure, bright and dark image areas,
+  visible people and text, and basic audio levels and routes
 - records explicit missing and unavailable states
 - supports time-linked human reflection
 - does not output IPN, TIMSS, GTI, discourse, feedback, cognitive activation,
@@ -41,6 +41,11 @@ provenance.
 Those hypotheses do not determine recording readiness, reflection content, consent
 authority, or export authority. They have no human-rater or psychometric
 validation.
+
+The optional perspective view estimates depth from one paused frame with a bundled
+model and moves the viewpoint slightly. It may be described as an illustration of a
+different viewing angle. It is not a measurement of distances, positions or lines of
+sight, and hidden areas are not reconstructed.
 
 ## Research context
 

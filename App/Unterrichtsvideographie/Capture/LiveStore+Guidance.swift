@@ -7,17 +7,13 @@ import SessionCore
 extension LiveStore {
     internal func configureAndStartSession(generation: Int) {
         guard liveIsActive, generation == lifecycleGeneration else { return }
-        capture.start(
-            generation: generation,
-            teachingSituation: teachingSituation,
-            rotationAngle: Self.rotationAngle()
-        )
+        capture.start(generation: generation)
     }
 
     internal func startSimulatorFallback(reason: String, generation: Int) {
         guard liveIsActive, generation == lifecycleGeneration else { return }
 #if targetEnvironment(simulator)
-        prepareSimulatorFallback(reason: reason)
+        prepareSimulatorFallback(reason: "\(reason) Demo-Modus mit synthetischem Klassenzimmer.")
 
         scheduleSimulatorUpdates(generation: generation)
 #else
@@ -25,7 +21,8 @@ extension LiveStore {
         isSessionRunning = false
         lastError = reason
         canRetryCapture = true
-        recordStatusMessage = "Kamera/Mikrofon nicht verfügbar. Berechtigungen und Hardware in Einstellungen prüfen."
+        recordStatusMessage = "Kamera oder Mikrofon sind nicht verfügbar. Prüfen Sie die Berechtigungen in den Einstellungen."
+        updateIdleTimer()
 #endif
     }
 
@@ -39,7 +36,7 @@ extension LiveStore {
         simulatorTick = 0
         applySimulatorFrame(FrameAnalyzer.syntheticClassroom())
         cvFeatures = .fixtureClassroomPresent()
-        audioSample = makeAudioSample { values in
+        audioSample = makeSimulatedAudioSample { values in
             values.peakLevel = 0.28
             values.averageLevel = 0.2
             values.externalMicIndicated = true
@@ -110,11 +107,19 @@ extension LiveStore {
     private func simulatorAudioSample(for phase: Int) -> AudioLevelSample {
         switch phase {
         case 0:
-            return makeAudioSample { $0.peakLevel = 0.01; $0.averageLevel = 0.005 }
+            return makeSimulatedAudioSample { $0.peakLevel = 0.01; $0.averageLevel = 0.005 }
         case 1:
-            return makeAudioSample { $0.peakLevel = 0.3; $0.averageLevel = 0.22; $0.externalMicIndicated = true }
+            return makeSimulatedAudioSample { $0.peakLevel = 0.3; $0.averageLevel = 0.22; $0.externalMicIndicated = true }
         default:
-            return makeAudioSample { $0.peakLevel = 0.5; $0.averageLevel = 0.35 }
+            return makeSimulatedAudioSample { $0.peakLevel = 0.5; $0.averageLevel = 0.35 }
+        }
+    }
+
+    private func makeSimulatedAudioSample(_ configure: (inout AudioLevelSample.Values) -> Void) -> AudioLevelSample {
+        makeAudioSample { values in
+            values.channelCount = 1
+            values.sampleRate = 48_000
+            configure(&values)
         }
     }
 #endif
@@ -128,6 +133,7 @@ extension LiveStore {
     /// A newly analyzed camera frame advances the optional research windows exactly once.
     internal func recomputeGuidanceForNewFrame() {
         guard !requiresFreshLiveSample else { return }
+        recognitionRun += 1
         let result = evaluateDirectGuidance()
 
         guard operatingMode == .experimentalResearch else {
@@ -149,12 +155,15 @@ extension LiveStore {
     }
 
     private func evaluateDirectGuidance() -> GuidanceResult {
+        let orientation = motion.orientation
+        let motionMetrics = motion.motionMetrics
         var inputValues = GuidanceInput.Values(
-            orientation: motion.orientation,
+            orientation: orientation ?? OrientationSample(pitchDegrees: 0, rollDegrees: 0),
             frame: frameMetrics
         )
         inputValues.cv = cvFeatures
-        inputValues.motion = motion.motionMetrics
+        inputValues.motion = motionMetrics ?? MotionMetrics()
+        inputValues.motionAvailable = orientation != nil && motionMetrics != nil
         return engine.evaluate(GuidanceInput(inputValues))
     }
 
@@ -167,20 +176,44 @@ extension LiveStore {
         )
         windowedCoding = output.coding
         experimentalResult = experimental
-        if let transitions = output.recentTransitions { recentTransitions = transitions }
         latestCodingSnapshot = output.snapshot
         persistSnapshotIfNeeded(output.snapshot)
     }
 
     private func publishDirectGuidance(_ result: GuidanceResult) {
+        rawGuidance = result
         persistCaptureObservation(from: result, force: false)
-        guidance = result
+        guidance = guidanceStabilizer.stabilize(result, at: Date(), recognitionRun: recognitionRun)
+        collectTakeNotes()
+    }
+
+    /// Hints that need no action during the take vanish with their condition, so they are kept.
+    private func collectTakeNotes() {
+        guard isRecording else { return }
+        takeNoteCollector.collect(filmingPolicy.evaluate(
+            visual: guidance, audioSample: audioSample, isRecording: true
+        ).rankedTips)
+        if takeNotes != takeNoteCollector.notes { takeNotes = takeNoteCollector.notes }
+    }
+
+    internal func resetTakeNotes() {
+        takeNoteCollector.reset()
+        takeNotes = []
+    }
+
+    internal func resetAudioEvidence() {
+        audioWindow.reset()
+        audioSample = AudioLevelSample()
+    }
+
+    /// Research windows need the shorter pause; a standard take saves heat and battery.
+    internal func updateVisionPace() {
+        capture.setVisionPace(isRecordingInStandardMode: isRecording && operatingMode == .evidenceSafe)
     }
 
     internal func clearExperimentalOutput() {
         latestCodingSnapshot = nil
         windowedCoding = .empty()
-        recentTransitions = []
         experimentalResult = nil
     }
 
@@ -211,8 +244,10 @@ extension LiveStore {
         guard observationPersistenceIsDue(force: force) else { return }
         var observationValues = CaptureObservation.Values()
         observationValues.kind = kind
-        observationValues.measurements = CaptureObservation.directMeasurements(guidance: result, audio: audioSample)
-        observationValues.missingReason = CaptureObservation.unavailableReason(guidance: result)
+        // Everything heard since the previous observation, so that short clipping is not missed.
+        let audio = audioWindow.drainInterval() ?? AudioLevelSample()
+        observationValues.measurements = CaptureObservation.directMeasurements(guidance: result, audio: audio)
+        observationValues.missingReason = CaptureObservation.unavailableReason(guidance: result, audio: audio)
         observationValues.note = note
         let observation = CaptureObservation(observationValues)
         Task { await appStore.attachCaptureObservation(observation, for: sessionID) }

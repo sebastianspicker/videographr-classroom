@@ -3,31 +3,26 @@ import GuidanceEngine
 import SessionCore
 
 /// Experimental-only temporal aggregation of unvalidated IPN/TIMSS/GTI rules.
-/// Owns the smoothing windows and transition detector; persistence and publication stay with the caller.
+/// Owns the smoothing windows; persistence and publication stay with the caller.
 public struct ExperimentalAnalysisSession: Equatable, Sendable {
     /// Scene confidence below this keeps the aggregate coding as-is instead of re-contextualizing it.
     public static let sceneConfidenceThreshold = 0.35
-    public static let recentTransitionLimit = 8
 
     public struct Output: Equatable, Sendable {
         public let coding: PedagogicalCodingResult
         /// Temporally smoothed scene.
         public let scene: TeachingSceneAssessment
-        /// Last transitions; `nil` when no new transition was observed, so the caller keeps its previous value.
-        public let recentTransitions: [SceneTransitionEvent]?
         public let snapshot: ResearchCodingSnapshot
     }
 
     private var codingWindow = PedagogicalCodingWindow(capacity: 8)
     private var sceneWindow = TeachingSceneWindow(capacity: 6)
-    private var transitionDetector = SceneTransitionDetector()
 
     public init() {}
 
     public mutating func reset() {
         codingWindow.reset()
         sceneWindow.reset()
-        transitionDetector.reset()
     }
 
     /// Advances the windows exactly once for a newly analyzed frame.
@@ -40,25 +35,20 @@ public struct ExperimentalAnalysisSession: Equatable, Sendable {
         sceneWindow.push(experimental.scene)
         let smoothedScene = sceneWindow.aggregate() ?? experimental.scene
         let coding = smoothedCoding(from: experimental.coding, scene: smoothedScene)
-        let transitions = observeTransition(scene: smoothedScene, coding: coding)
-        let snapshot = ResearchCodingSnapshot.from(
+        var snapshot = ResearchCodingSnapshot.from(
             coding: coding,
             scene: smoothedScene,
             analysisFocus: analysisFocus,
             provenance: provenance
         )
-        return Output(coding: coding, scene: smoothedScene, recentTransitions: transitions, snapshot: snapshot)
-    }
-
-    private mutating func observeTransition(
-        scene: TeachingSceneAssessment,
-        coding: PedagogicalCodingResult
-    ) -> [SceneTransitionEvent]? {
-        guard transitionDetector.observe(
-            scene: scene,
-            coding: coding
-        ) != nil else { return nil }
-        return transitionDetector.events.suffix(Self.recentTransitionLimit).map { $0 }
+        if coding.sceneType != smoothedScene.sceneType {
+            // The coding keeps its context when the scene is uncertain, but the snapshot stores the scene.
+            snapshot.summaryDE = codingWindow.summaryDE(
+                timss: coding.primaryTIMSS, gti: coding.primaryGTI,
+                scene: smoothedScene.sceneType, layout: coding.layoutPattern
+            )
+        }
+        return Output(coding: coding, scene: smoothedScene, snapshot: snapshot)
     }
 
     private mutating func smoothedCoding(
@@ -69,6 +59,8 @@ public struct ExperimentalAnalysisSession: Equatable, Sendable {
         codingWindow.push(source)
         guard let aggregate = codingWindow.aggregate() else { return source }
         guard scene.confidence >= Self.sceneConfidenceThreshold else { return aggregate }
+        let layout = scene.layoutPattern != .unknown ? scene.layoutPattern : aggregate.layoutPattern
+        guard scene.sceneType != aggregate.sceneType || layout != aggregate.layoutPattern else { return aggregate }
         let assignments = PedagogicalCodingResult.Assignments(
             ipnDimensions: aggregate.ipnDimensions,
             timssActivities: aggregate.timssActivities,
@@ -81,12 +73,15 @@ public struct ExperimentalAnalysisSession: Equatable, Sendable {
                 gti: aggregate.primaryGTI
             ),
             overallConfidence: aggregate.overallConfidence,
-            summaryDE: aggregate.summaryDE
+            // The stored text has to name the same scene as the stored field.
+            summaryDE: codingWindow.summaryDE(
+                timss: aggregate.primaryTIMSS, gti: aggregate.primaryGTI, scene: scene.sceneType, layout: layout
+            )
         )
         let context = PedagogicalCodingResult.Context(
             sceneType: scene.sceneType,
             teachingSituation: aggregate.teachingSituation,
-            layoutPattern: scene.layoutPattern != .unknown ? scene.layoutPattern : aggregate.layoutPattern,
+            layoutPattern: layout,
             analysisFocus: aggregate.analysisFocus
         )
         return PedagogicalCodingResult(.init(content: content, context: context))

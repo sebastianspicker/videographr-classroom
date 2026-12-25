@@ -26,7 +26,7 @@ private func applyTIMSSScene(
     input: PedagogicalCodingInput,
     preset: TeachingSituationPreset
 ) {
-    for (code, level) in timssBaseLevels(scene: input.scene, board: input.board, peopleN: input.peopleN, preset: preset) {
+    for (code, level) in timssBaseLevels(scene: input.scene, board: input.board, preset: preset) {
         levels[code] = level
     }
 }
@@ -34,7 +34,6 @@ private func applyTIMSSScene(
 private func timssBaseLevels(
     scene: TeachingSceneType,
     board: Double,
-    peopleN: Int,
     preset: TeachingSituationPreset
 ) -> [TIMSSActivityCode: Double] {
     let fixed: [TeachingSceneType: [TIMSSActivityCode: Double]] = [
@@ -47,19 +46,12 @@ private func timssBaseLevels(
         .wholeRoomOverview: [.transitionOrganization: 0.65, .wholeClassInstruction: 0.52, .groupWork: 0.38, .discussionPlenum: 0.28],
         .circleDiscussion: [.discussionPlenum: 0.88, .wholeClassInstruction: 0.48, .recitationDialogue: 0.42, .groupWork: 0.3],
         .individualSeatwork: [.seatworkIndividual: 0.88, .seatworkCollaborative: 0.28, .groupWork: 0.2, .transitionOrganization: 0.18],
-        .teacherDemonstration: [.publicBoardWork: min(1, 0.78 + 0.15 * board), .wholeClassInstruction: 0.72, .studentPresentation: 0.25, .recitationDialogue: 0.3],
-        .transitionMoment: [.transitionOrganization: 0.88, .wholeClassInstruction: 0.35, .groupWork: 0.3, .unclearOrNonInstructional: 0.22]
+        .teacherDemonstration: [.publicBoardWork: min(1, 0.78 + 0.15 * board), .wholeClassInstruction: 0.72, .studentPresentation: 0.25, .recitationDialogue: 0.3]
     ]
-    return specialTIMSSLevels(scene: scene, peopleN: peopleN, preset: preset) ?? fixed[scene] ?? [:]
+    return scene == .dialoguePair ? dialogueLevels(preset) : fixed[scene] ?? [:]
 }
 
-private func specialTIMSSLevels(scene: TeachingSceneType, peopleN: Int, preset: TeachingSituationPreset) -> [TIMSSActivityCode: Double]? {
-    if scene == .dialoguePair { return dialogueLevels(preset) }
-    if scene == .actorsWithoutBoard { return actorLevels(peopleN) }
-    return nil
-}
 private func dialogueLevels(_ preset: TeachingSituationPreset) -> [TIMSSActivityCode: Double] { preset.id == .partnerWork ? [.partnerWork: 0.85, .seatworkCollaborative: 0.55, .recitationDialogue: 0.4] : [.recitationDialogue: 0.82, .partnerWork: 0.42, .wholeClassInstruction: 0.4] }
-private func actorLevels(_ peopleN: Int) -> [TIMSSActivityCode: Double] { [.seatworkIndividual: peopleN <= 1 ? 0.65 : 0.35, .partnerWork: peopleN == 2 ? 0.7 : 0.25, .groupWork: peopleN >= 3 ? 0.55 : 0.2, .recitationDialogue: 0.35, .seatworkCollaborative: peopleN >= 2 ? 0.4 : 0.15] }
 
 private func applyTIMSSLayout(
     _ levels: inout [TIMSSActivityCode: Double],

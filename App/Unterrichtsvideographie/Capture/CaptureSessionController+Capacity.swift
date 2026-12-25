@@ -37,7 +37,7 @@ extension CaptureSessionController {
         guard available < CaptureCapacity.minimumFreeCapacityBytes else { return }
         requestStopOnSessionQueue(
             transaction: recording.transaction,
-            reason: "Freier Speicher unter Sicherheitsreserve - Aufnahme wird finalisiert."
+            reason: .storageLow
         )
     }
 
@@ -50,9 +50,10 @@ extension CaptureSessionController {
     }
 
     private func availableCapacity(for stagedURL: URL) -> Int64? {
-        let values = try? stagedURL.deletingLastPathComponent().resourceValues(
-            forKeys: [.volumeAvailableCapacityForImportantUsageKey]
-        )
-        return values?.volumeAvailableCapacityForImportantUsage
+        Self.availableCapacity(at: stagedURL.deletingLastPathComponent())
+    }
+
+    static func availableCapacity(at directory: URL) -> Int64? {
+        (try? CaptureCapacity.availableBytes(at: directory)) ?? nil
     }
 }

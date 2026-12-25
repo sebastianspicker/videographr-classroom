@@ -1,17 +1,5 @@
 import Foundation
 
-struct StrictUUIDTriple {
-    let transactionID: UUID
-    let sessionID: UUID
-    let mediaID: UUID
-}
-
-private struct StrictUUIDTripleTexts {
-    let transactionID: String
-    let sessionID: String
-    let mediaID: String
-}
-
 extension SessionStore {
     func fileURL(for id: UUID) -> URL {
         rootDirectory.appendingPathComponent("\(id.uuidString).json")
@@ -37,64 +25,43 @@ extension SessionStore {
     }
 
     func importMarkerIdentity(for fileName: String) -> (sessionID: UUID, assetID: UUID)? {
-        let hasReservedEnvelope = [
-            fileName.hasPrefix(Self.importMarkerPrefix),
-            fileName.hasSuffix(Self.importMarkerSuffix)
-        ].allSatisfy({ $0 })
-        guard hasReservedEnvelope else { return nil }
+        guard fileName.hasPrefix(Self.importMarkerPrefix), fileName.hasSuffix(Self.importMarkerSuffix) else { return nil }
         let body = String(fileName.dropFirst(Self.importMarkerPrefix.count).dropLast(Self.importMarkerSuffix.count))
-        return strictUUIDPair(from: body).map { (sessionID: $0.0, assetID: $0.1) }
+        return canonicalUUIDs(in: body, count: 2).map { (sessionID: $0[0], assetID: $0[1]) }
     }
 
-    func strictUUIDPair(from body: String) -> (UUID, UUID)? {
-        guard let (firstText, secondText) = strictUUIDPairTexts(from: body) else { return nil }
-        let texts = [firstText, secondText]
-        guard let identifiers = canonicalUUIDs(from: texts) else { return nil }
-        return (identifiers[0], identifiers[1])
-    }
-
-    func strictUUIDTriple(from body: String) -> StrictUUIDTriple? {
-        guard let texts = strictUUIDTripleTexts(from: body) else { return nil }
-        let textValues = [texts.transactionID, texts.sessionID, texts.mediaID]
-        guard let identifiers = canonicalUUIDs(from: textValues) else { return nil }
-        return StrictUUIDTriple(
-            transactionID: identifiers[0],
-            sessionID: identifiers[1],
-            mediaID: identifiers[2]
-        )
-    }
-
-    func UUIDTextsAreCanonical(_ texts: [String], identifiers: [UUID]) -> Bool {
-        zip(texts, identifiers).allSatisfy { $0 == $1.uuidString }
-    }
-
-    private func canonicalUUIDs(from texts: [String]) -> [UUID]? {
-        let identifiers = texts.compactMap(UUID.init(uuidString:))
-        guard identifiers.count == texts.count else { return nil }
-        guard UUIDTextsAreCanonical(texts, identifiers: identifiers) else { return nil }
+    /// Splits `UUID-UUID(-UUID)` names. Only the exact uppercase form this store writes is accepted.
+    func canonicalUUIDs(in body: String, count: Int) -> [UUID]? {
+        let bytes = Array(body.utf8)
+        guard bytes.count == count * 37 - 1 else { return nil }
+        var identifiers: [UUID] = []
+        for start in stride(from: 0, to: bytes.count, by: 37) {
+            let text = String(decoding: bytes[start..<(start + 36)], as: UTF8.self)
+            guard start == 0 || bytes[start - 1] == UInt8(ascii: "-"),
+                  let identifier = UUID(uuidString: text), identifier.uuidString == text
+            else { return nil }
+            identifiers.append(identifier)
+        }
         return identifiers
     }
 
-    private func strictUUIDPairTexts(from body: String) -> (String, String)? {
-        let hasExpectedWidth = [body.utf8.count == 73, body.count == 73].allSatisfy({ $0 })
-        guard hasExpectedWidth else { return nil }
-        let separator = body.index(body.startIndex, offsetBy: 36)
-        guard body[separator] == "-" else { return nil }
-        return (String(body[..<separator]), String(body[body.index(after: separator)...]))
+    /// Runs startup reconciliation with one decode per session file. Every pass still reads the file
+    /// again: a stale copy could overwrite a session or orphan its media. Only the decode is skipped,
+    /// and only while the bytes are identical; a session changed by a repair is decoded once more.
+    func withStartupDecodeCache<Result>(_ body: () throws -> Result) rethrows -> Result {
+        queue.sync { startupSessionDecodes = [:] }
+        defer { queue.sync { startupSessionDecodes = nil } }
+        return try body()
     }
 
-    private func strictUUIDTripleTexts(from body: String) -> StrictUUIDTripleTexts? {
-        let hasExpectedWidth = [body.utf8.count == 110, body.count == 110].allSatisfy({ $0 })
-        guard hasExpectedWidth else { return nil }
-        let firstSeparator = body.index(body.startIndex, offsetBy: 36)
-        let secondSeparator = body.index(body.startIndex, offsetBy: 73)
-        let hasSeparators = [body[firstSeparator] == "-", body[secondSeparator] == "-"].allSatisfy({ $0 })
-        guard hasSeparators else { return nil }
-        return StrictUUIDTripleTexts(
-            transactionID: String(body[..<firstSeparator]),
-            sessionID: String(body[body.index(after: firstSeparator)..<secondSeparator]),
-            mediaID: String(body[body.index(after: secondSeparator)...])
-        )
+    func decodedSession(from data: Data, at url: URL) throws -> CaptureSession {
+        if let known = startupSessionDecodes?[url.lastPathComponent], known.data == data {
+            return try known.result.get()
+        }
+        sessionDecodeHook?(url)
+        let result = Result { try decoder.decode(CaptureSession.self, from: data) }
+        startupSessionDecodes?[url.lastPathComponent] = StartupSessionDecode(data: data, result: result)
+        return try result.get()
     }
 
     /// Atomically write one session JSON (updates `updatedAt`).
@@ -113,6 +80,10 @@ extension SessionStore {
             try validateSessionOwnership(copy, expectedID: copy.id)
             try appendObservationsToJournal(observationsToAppend, sessionID: copy.id)
             try appendCodingSnapshotsToJournal(codingSnapshotsToAppend, sessionID: copy.id)
+            if !copy.codingTimeline.segments.isEmpty, let journaled = try? codingSnapshotJournalIDs(for: copy.id) {
+                // Loading rebuilds the timeline from the journal; the segments stay in case a line is damaged.
+                copy.codingTimeline.removeSnapshots(journaled)
+            }
             let data = try encoder.encode(copy)
             let url = fileURL(for: copy.id)
             try prepareRootDirectory()
@@ -126,8 +97,14 @@ extension SessionStore {
         }
     }
 
-    /// Load a session by id, or `nil` if the file is missing.
+    /// Load a session by id, or `nil` if the file is missing. Undecodable journal lines are left out;
+    /// callers that need complete histories use `loadWithJournalStatus`.
     public func load(id: UUID) throws -> CaptureSession? {
+        try loadWithJournalStatus(id: id)?.session
+    }
+
+    /// Like `load`, together with the number of journal lines that could not be decoded.
+    public func loadWithJournalStatus(id: UUID) throws -> LoadedCaptureSession? {
         let url = fileURL(for: id)
         return try queue.sync {
             try validateStoreDirectories()
@@ -137,7 +114,7 @@ extension SessionStore {
                 return nil
             }
             let data = try Data(contentsOf: url)
-            let session = try decoder.decode(CaptureSession.self, from: data)
+            let session = try decodedSession(from: data, at: url)
             try validateSessionOwnership(session, expectedID: id)
             try validateStoreDirectories()
             return try mergedWithJournals(session)
@@ -156,41 +133,45 @@ extension SessionStore {
     /// Directory enumeration itself still throws. Sessions are metadata-only; journals are not merged.
     public func listSessionsWithDiagnostics() throws -> SessionStoreListing {
         try queue.sync {
-            try validateStoreDirectories()
-            let urls = try FileManager.default.contentsOfDirectory(
-                at: rootDirectory,
-                includingPropertiesForKeys: nil
-            )
-            var sessions: [CaptureSession] = []
-            var failures: [SessionStoreFileFailure] = []
-            let sessionURLs = urls
-                .filter { $0.pathExtension == "json" }
-                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-            for url in sessionURLs {
-                do {
-                    sessions.append(try listedSession(at: url))
-                } catch {
-                    failures.append(SessionStoreFileFailure(
-                        fileName: url.lastPathComponent,
-                        errorDescription: safeErrorDescription(error)
-                    ))
-                }
-            }
-            let listing = SessionStoreListing(
-                sessions: sessions.sorted {
+            let (judgement, failures) = try judgeSessionFiles()
+            var listing = SessionStoreListing(
+                sessions: judgement.readable.sorted {
                     $0.updatedAt == $1.updatedAt ? $0.id.uuidString < $1.id.uuidString : $0.updatedAt > $1.updatedAt
                 },
                 failures: failures
             )
+            // The list of sessions must not depend on whether the video folder can be read.
+            listing.unreadableItems = (try? unreadableItems(judgement)) ?? []
             try validateStoreDirectories()
             return listing
         }
     }
 
+    func judgeSessionFiles() throws -> (judgement: SessionFileJudgement, failures: [SessionStoreFileFailure]) {
+        try validateStoreDirectories()
+        let urls = try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+        var judgement = SessionFileJudgement()
+        var failures: [SessionStoreFileFailure] = []
+        for url in urls {
+            do {
+                judgement.readable.append(try listedSession(at: url))
+            } catch {
+                let id = canonicalUUIDs(in: url.deletingPathExtension().lastPathComponent, count: 1)?.first
+                judgement.addFailure(error, id: id)
+                failures.append(SessionStoreFileFailure(
+                    fileName: url.lastPathComponent, errorDescription: safeErrorDescription(error)
+                ))
+            }
+        }
+        return (judgement, failures)
+    }
+
     private func listedSession(at url: URL) throws -> CaptureSession {
         if try isSymbolicLink(url) { throw SessionStoreError.sessionMetadataIsSymbolicLink }
         let data = try Data(contentsOf: url)
-        let session = try decoder.decode(CaptureSession.self, from: data)
+        let session = try decodedSession(from: data, at: url)
         let identifier = url.deletingPathExtension().lastPathComponent
         guard let expectedID = UUID(uuidString: identifier), identifier == expectedID.uuidString else {
             throw SessionStoreError.sessionIdentifierMismatch
@@ -225,11 +206,12 @@ extension SessionStore {
     }
 
     /// Appends one coding snapshot without rewriting the whole session metadata or history.
+    /// Needs a current collection grant in addition to the research protocol and its grant.
     /// Repeated snapshot IDs are ignored, making retries after interrupted callers safe.
     public func appendCodingSnapshot(_ snapshot: ResearchCodingSnapshot, toSession id: UUID) throws {
         try queue.sync {
             let session = try requiredSessionMetadata(id: id)
-            guard session.hasUsableExperimentalProtocol else {
+            guard session.hasUsableExperimentalProtocol, session.authorizes(.collection) else {
                 throw CocoaError(.fileWriteNoPermission)
             }
             try appendCodingSnapshotsToJournal([snapshot], sessionID: id)

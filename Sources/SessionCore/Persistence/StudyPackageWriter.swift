@@ -14,11 +14,21 @@ public actor StudyPackageWriter {
     private var pendingInvalidationSessionIDs: Set<UUID> = []
     private var invalidationTask: Task<Void, Never>?
     public private(set) var scheduledInvalidationPassCount = 0
-    public init() {}
+    private let temporaryDirectory: URL
+    /// Evaluated on each use: standardizing drops a `/private` prefix only once the folder exists, and
+    /// lease checks compare these URLs with those of a directory listing.
+    private var exportRoot: URL {
+        temporaryDirectory.appendingPathComponent("VideographrExports", isDirectory: true).standardizedFileURL
+    }
+
+    /// - Parameter temporaryDirectory: Override for tests; packages go into a subfolder of it.
+    public init(temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.temporaryDirectory = temporaryDirectory
+    }
 
     public func reconcileStartupArtifacts() {
         let fileManager = FileManager.default
-        for url in Self.startupArtifacts(fileManager: fileManager) where Self.shouldRemoveStartupArtifact(url) {
+        for url in startupArtifacts(fileManager: fileManager) where Self.shouldRemoveStartupArtifact(url) {
             try? fileManager.removeItem(at: url)
         }
     }
@@ -29,14 +39,8 @@ public actor StudyPackageWriter {
         return name.hasPrefix(".") && url.pathExtension == "tmp"
     }
 
-    private static func startupArtifacts(fileManager: FileManager) -> [URL] {
-        let root = fileManager.temporaryDirectory
-            .appendingPathComponent("VideographrExports", isDirectory: true)
-            .standardizedFileURL
-        guard (try? fileManager.destinationOfSymbolicLink(atPath: root.path)) == nil,
-              let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-              values.isDirectory == true, values.isSymbolicLink != true
-        else { return [] }
+    private func startupArtifacts(fileManager: FileManager) -> [URL] {
+        guard let root = try? existingExportRoot(fileManager: fileManager) else { return [] }
         return (try? fileManager.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: nil,
@@ -44,7 +48,15 @@ public actor StudyPackageWriter {
         )) ?? []
     }
 
-    public func build(session: CaptureSession, exportID: UUID, provenance: BuildProvenance) async throws -> URL {
+    /// `journalStatus` comes from the same load as `session`. A package claims complete histories, so a
+    /// session with unreadable journal lines is refused.
+    public func build(
+        session: CaptureSession,
+        journalStatus: SessionJournalStatus,
+        exportID: UUID,
+        provenance: BuildProvenance
+    ) async throws -> URL {
+        guard journalStatus.isComplete else { throw SessionStoreError.sessionJournalsDamaged(journalStatus) }
         let fileManager = FileManager.default
         let root = try preparedTemporaryRoot(fileManager)
         let destination = packageDestination(in: root, sessionID: session.id, exportID: exportID)
@@ -61,7 +73,6 @@ public actor StudyPackageWriter {
     private func preparedTemporaryRoot(_ fileManager: FileManager) throws -> URL {
         let root = try temporaryRoot(fileManager: fileManager)
         try applyTemporaryProtection(to: root)
-        try removeStaleTemporaryPackages(in: root)
         return root
     }
 
@@ -277,38 +288,28 @@ public actor StudyPackageWriter {
         return output
     }
 
-    private func removeStaleTemporaryPackages(in root: URL) throws {
-        let cutoff = Date().addingTimeInterval(-24 * 60 * 60)
-        for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey, .isSymbolicLinkKey]) {
-            let values = try url.resourceValues(forKeys: [.creationDateKey, .isSymbolicLinkKey])
-            guard values.isSymbolicLink != true,
-                  url.lastPathComponent.hasPrefix("."), url.pathExtension == "tmp",
-                  (values.creationDate ?? .distantPast) < cutoff
-            else { continue }
-            try? FileManager.default.removeItem(at: url)
-        }
+    private func temporaryRoot(fileManager: FileManager) throws -> URL {
+        if let existing = try existingExportRoot(fileManager: fileManager) { return existing }
+        try fileManager.createDirectory(at: exportRoot, withIntermediateDirectories: true)
+        return exportRoot
     }
 
-    private func temporaryRoot(fileManager: FileManager) throws -> URL {
-        let root = fileManager.temporaryDirectory
-            .appendingPathComponent("VideographrExports", isDirectory: true)
-            .standardizedFileURL
-        if (try? fileManager.destinationOfSymbolicLink(atPath: root.path)) != nil {
+    /// Nil if the export folder does not exist yet. A link or file in its place is refused, because
+    /// packages are written to and removed from whatever this returns.
+    private func existingExportRoot(fileManager: FileManager) throws -> URL? {
+        if (try? fileManager.destinationOfSymbolicLink(atPath: exportRoot.path)) != nil {
             throw CocoaError(.fileWriteInvalidFileName, userInfo: [
                 NSLocalizedDescriptionKey: "Der temporäre Exportpfad darf kein symbolischer Link sein."
             ])
         }
-        if fileManager.fileExists(atPath: root.path) {
-            let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw CocoaError(.fileWriteInvalidFileName, userInfo: [
-                    NSLocalizedDescriptionKey: "Der temporäre Exportpfad ist kein reguläres Verzeichnis."
-                ])
-            }
-        } else {
-            try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        guard fileManager.fileExists(atPath: exportRoot.path) else { return nil }
+        let values = try exportRoot.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw CocoaError(.fileWriteInvalidFileName, userInfo: [
+                NSLocalizedDescriptionKey: "Der temporäre Exportpfad ist kein reguläres Verzeichnis."
+            ])
         }
-        return root
+        return exportRoot
     }
 
     private func applyTemporaryProtection(to url: URL) throws {

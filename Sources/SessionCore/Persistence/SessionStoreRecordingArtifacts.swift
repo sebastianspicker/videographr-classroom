@@ -3,6 +3,7 @@ import Foundation
 extension SessionStore {
     struct RecordingArtifactReconciliationState {
         var removedStagingFileNames: [String] = []
+        var removedImportStagingFileNames: [String] = []
         var restoredQuarantineFileNames: [String] = []
         var removedQuarantineFileNames: [String] = []
         var preservedInterruptedTakeFileNames: [String] = []
@@ -10,6 +11,8 @@ extension SessionStore {
         var alreadyLinkedSessionIDs: [UUID] = []
         var diagnostics: [RecordingArtifactDiagnostic] = []
         var linkedImportedFileNames: Set<String> = []
+        var interruptedImportSessionIDs: Set<UUID> = []
+        var unsettledSessionIDs: Set<UUID> = []
     }
 
     struct ReconciliationSessionMetadata {
@@ -38,18 +41,27 @@ extension SessionStore {
     }
 
     public func reconcileRecordingArtifacts() throws -> RecordingArtifactReconciliationReport {
+        try reconcileRecordingArtifacts(interruptedImportSessionIDs: [])
+    }
+
+    func reconcileRecordingArtifacts(
+        interruptedImportSessionIDs: Set<UUID>
+    ) throws -> RecordingArtifactReconciliationReport {
         try queue.sync {
-            try reconcileRecordingArtifactsLocked()
+            try reconcileRecordingArtifactsLocked(interruptedImportSessionIDs: interruptedImportSessionIDs)
         }
     }
 
-    private func reconcileRecordingArtifactsLocked() throws -> RecordingArtifactReconciliationReport {
+    private func reconcileRecordingArtifactsLocked(
+        interruptedImportSessionIDs: Set<UUID>
+    ) throws -> RecordingArtifactReconciliationReport {
         try validateStoreDirectories()
         try prepareRootDirectory()
         let directory = try prepareRecordingsDirectory()
         let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         var state = RecordingArtifactReconciliationState()
+        state.interruptedImportSessionIDs = interruptedImportSessionIDs
         let knownSessions = try knownSessionsForReconciliation()
         state.linkedImportedFileNames = Set(knownSessions.values.flatMap { session in
             session.mediaAssets.compactMap { asset in
@@ -61,7 +73,22 @@ extension SessionStore {
         })
         for url in urls {
             try validateStoreDirectories()
-            try reconcileRecordingArtifact(url, in: directory, state: &state)
+            let diagnosticCount = state.diagnostics.count
+            do {
+                try reconcileRecordingArtifact(url, in: directory, state: &state)
+            } catch {
+                // One damaged artifact must not lock every session; only the folders themselves may.
+                try validateStoreDirectories()
+                let metadataFailed = error as? SessionStoreError == .sessionMetadataRollbackFailed
+                appendDiagnostic(
+                    url.lastPathComponent,
+                    reason: metadataFailed ? .sessionMetadataUpdateFailed : .artifactAccessFailed,
+                    to: &state
+                )
+            }
+            if state.diagnostics.count > diagnosticCount, let sessionID = owningSessionID(of: url.lastPathComponent) {
+                state.unsettledSessionIDs.insert(sessionID)
+            }
         }
         try validateStoreDirectories()
         var values = RecordingArtifactReconciliationReport.Values(
@@ -73,13 +100,24 @@ extension SessionStore {
         values.restoredQuarantineFileNames = state.restoredQuarantineFileNames
         values.removedQuarantineFileNames = state.removedQuarantineFileNames
         values.preservedInterruptedTakeFileNames = state.preservedInterruptedTakeFileNames
-        return RecordingArtifactReconciliationReport(values)
+        values.removedImportStagingFileNames = state.removedImportStagingFileNames
+        var report = RecordingArtifactReconciliationReport(values)
+        report.unsettledSessionIDs = state.unsettledSessionIDs
+        return report
+    }
+
+    private func owningSessionID(of fileName: String) -> UUID? {
+        stagedRecordingIdentity(for: fileName)?.sessionID
+            ?? deletionQuarantineIdentity(for: fileName)?.sessionID
+            ?? canonicalRecordingSessionID(for: fileName)
     }
 
     private func reconcileRecordingArtifact(
         _ url: URL, in directory: URL, state: inout RecordingArtifactReconciliationState
     ) throws {
         let fileName = url.lastPathComponent
+        // Markers share the staging prefix; the import pass has already handled and reported them.
+        if importMarkerIdentity(for: fileName) != nil { return }
         let stagedIdentity = stagedRecordingIdentity(for: fileName)
         let quarantineIdentity = deletionQuarantineIdentity(for: fileName)
         let canonicalSessionID = canonicalRecordingSessionID(for: fileName)
@@ -107,7 +145,7 @@ extension SessionStore {
     }
 
     func removeStagedRecording(
-        _ url: URL, state: inout RecordingArtifactReconciliationState
+        _ url: URL, isImportLeftover: Bool, state: inout RecordingArtifactReconciliationState
     ) throws {
         guard try fileType(at: url) == .typeRegular else {
             appendDiagnostic(url.lastPathComponent, reason: .unsupportedArtifactType, to: &state)
@@ -116,7 +154,11 @@ extension SessionStore {
         do {
             try FileManager.default.removeItem(at: url)
             try validateStoreDirectories()
-            state.removedStagingFileNames.append(url.lastPathComponent)
+            if isImportLeftover {
+                state.removedImportStagingFileNames.append(url.lastPathComponent)
+            } else {
+                state.removedStagingFileNames.append(url.lastPathComponent)
+            }
         } catch {
             appendDiagnostic(url.lastPathComponent, reason: .stagingRemovalFailed, to: &state)
         }
@@ -133,7 +175,7 @@ extension SessionStore {
         let metadataURL = fileURL(for: identity.sessionID)
         if try isSymbolicLink(metadataURL) {
             appendDiagnostic(url.lastPathComponent, reason: .sessionMetadataIsSymbolicLink, to: &state)
-        } else if FileManager.default.fileExists(atPath: metadataURL.path) {
+        } else if try fileType(at: metadataURL) != nil {
             try restoreQuarantinedRecording(url, identity: identity, in: directory, state: &state)
         } else {
             try removeQuarantinedRecording(url, state: &state)
@@ -286,7 +328,7 @@ extension SessionStore {
         }
         do {
             let data = try Data(contentsOf: url)
-            let session = try decoder.decode(CaptureSession.self, from: data)
+            let session = try decodedSession(from: data, at: url)
             try validateSessionOwnership(session, expectedID: sessionID)
             return ReconciliationSessionMetadata(url: url, data: data, session: session)
         } catch {

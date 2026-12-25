@@ -1,5 +1,4 @@
 import AVFoundation
-import CoreVideo
 import ExperimentalResearch
 import MetalKit
 import SessionCore
@@ -9,10 +8,8 @@ import XCTest
 
 @testable import Unterrichtsvideographie
 
-/// Hardware-free rendering smoke coverage for the scientific-video redesign.
-/// These are deliberately not pixel goldens: the attachments support visual
-/// review while the assertions protect the persisted synthetic input and the
-/// concrete hosting sizes used for that review.
+/// The experimental still perspective from the real generator to the hosted sheet, on a synthetic
+/// recording. The generator test proves no pixels of the interface.
 final class ScientificVideoSnapshotTests: XCTestCase {
     /// Exercises the actual iOS pipeline without presenting content or depending on
     /// the host app's authentication dialog/scene activation. It proves no UI pixels.
@@ -104,14 +101,14 @@ final class ScientificVideoSnapshotTests: XCTestCase {
 
         // Replacing the grant also invalidates the frozen authorization identity.
         var regranted = appStore.session
-        regranted.consentGrants = [documentedGrant(scopes: [.collection, .localReflection, .researchProcessing])]
+        regranted.consentGrants = [SyntheticLesson.grant(scopes: [.collection, .localReflection, .researchProcessing])]
         appStore.replaceSession(regranted)
         try await assertGaussianDismissed(presentation, host: host)
         XCTAssertEqual(appStore.session.mediaAssets, [asset], "No generated scene is added as media.")
     }
 
     @MainActor
-    func testGaussianSheetDismissesOnPausedClockChangeAndMemoryWarning() async throws {
+    func testGaussianSheetDismissesOnPausedClockChangeAndStaysOnMemoryWarning() async throws {
         try requireGaussianPresentationOptIn()
         let (appStore, playback, asset, url) = try await makeGaussianFixture()
         defer { playback.stop() }
@@ -125,10 +122,12 @@ final class ScientificVideoSnapshotTests: XCTestCase {
             try await waitForGaussian(presentation, host: host)
             if memoryWarning {
                 NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+                try await eventually("A memory warning must drop the scene") { presentation.state == .unavailable }
+                XCTAssertNotNil(host.presentedViewController, "The sheet stays open to say what happened")
             } else {
                 playback.seek(to: 700, durationMilliseconds: asset.durationMilliseconds)
+                try await assertGaussianDismissed(presentation, host: host)
             }
-            try await assertGaussianDismissed(presentation, host: host)
             window.isHidden = true
             window.rootViewController = nil
         }
@@ -151,16 +150,16 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         }
         let root = try makeFixtureRoot()
         let store = SessionStore(rootDirectory: root)
-        var session = syntheticSession()
+        var session = SyntheticLesson.session()
         session.operatingMode = .experimentalResearch
         session.experimentalProtocol = ResearchProtocolReference(
             protocolIdentifier: "synthetic-gaussian-rendering", oversightReference: "hardware-free-test",
             expiresAt: Date().addingTimeInterval(3_600), disclosureAcknowledgedAt: Date()
         )
-        session.consentGrants = [documentedGrant(scopes: [.collection, .localReflection, .researchProcessing])]
+        session.consentGrants = [SyntheticLesson.grant(scopes: [.collection, .localReflection, .researchProcessing])]
         try store.save(session)
         let source = root.appendingPathComponent("synthetic-gaussian.mp4")
-        try await Self.writeSyntheticVideo(to: source, gaussianPattern: true)
+        try await SyntheticLesson.writeVideo(to: source, gaussianPattern: true)
         var asset = try store.importMedia(from: source, into: session.id)
         let metadata = try await MediaInspector().inspect(url: source)
         asset.durationMilliseconds = metadata.durationMilliseconds
@@ -276,238 +275,6 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         add(attachment)
     }
 
-    @MainActor
-    func testScientificVideoRedesignRendersRepresentativeSurfaces() async throws {
-        let root = try makeFixtureRoot()
-        let store = SessionStore(rootDirectory: root)
-        let fixture = syntheticSession()
-        try store.save(fixture)
-        let sourceVideo = root.appendingPathComponent("synthetic-checker.mp4")
-        try await Self.writeSyntheticVideo(to: sourceVideo)
-        var importedAsset = try store.importMedia(from: sourceVideo, into: fixture.id)
-        let metadata = try await MediaInspector().inspect(url: sourceVideo)
-        XCTAssertEqual(metadata.codec, "avc1")
-        importedAsset.durationMilliseconds = metadata.durationMilliseconds
-        importedAsset.sha256 = metadata.sha256
-        importedAsset.codec = metadata.codec
-        importedAsset.resolution = metadata.resolution
-        importedAsset.frameRate = metadata.frameRate
-        XCTAssertEqual(importedAsset.role, .otherImported)
-        XCTAssertGreaterThan(importedAsset.durationMilliseconds ?? 0, 0)
-
-        var persistedFixture = fixture
-        persistedFixture.mediaAssets = [importedAsset]
-        persistedFixture.evidenceAnnotations[0].mediaAssetID = importedAsset.id
-        try store.save(persistedFixture)
-        try store.commitImportedMedia(importedAsset, toSession: persistedFixture.id)
-        let savedFixture = try XCTUnwrap(store.load(id: persistedFixture.id))
-
-        let appStore = AppStore(store: store, bootstrapMode: .deferred)
-        await appStore.bootstrap()
-        XCTAssertNil(appStore.lastStoreError, "Linked imported video must reopen without an orphan-recording warning.")
-        let durable = try XCTUnwrap(store.load(id: persistedFixture.id))
-        XCTAssertEqual(durable.title, persistedFixture.title)
-        XCTAssertEqual(durable.evidenceAnnotations, savedFixture.evidenceAnnotations)
-        XCTAssertEqual(durable.exportEvents, savedFixture.exportEvents)
-        XCTAssertEqual(durable.mediaAssets, savedFixture.mediaAssets)
-        XCTAssertTrue(appStore.session.authorizes(.collection))
-        XCTAssertTrue(appStore.session.authorizes(.localReflection))
-        XCTAssertEqual(ReflectionAnnotationIndex(durable.evidenceAnnotations).linkedPromptCount, 1)
-        XCTAssertEqual(durable.exportEvents.last?.status, .completed)
-
-        let ipad = CGSize(width: 1_024, height: 768)
-        let phone = CGSize(width: 390, height: 844)
-
-        let setupLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .setup)
-                .environmentObject(appStore)
-                .environmentObject(setupLiveStore)
-                .environment(\.horizontalSizeClass, .regular),
-            size: ipad,
-            name: "redesign-ipad-setup"
-        )
-
-        let liveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .live)
-                .environmentObject(appStore)
-                .environmentObject(liveStore)
-                .environment(\.horizontalSizeClass, .regular),
-            size: ipad,
-            name: "redesign-ipad-live-unavailable"
-        )
-        XCTAssertFalse(liveStore.isRecording, "The rendering fixture never represents a real take.")
-        liveStore.stop()
-
-        let reflectionLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .reflect)
-                .environmentObject(appStore)
-                .environmentObject(reflectionLiveStore)
-                .environment(\.horizontalSizeClass, .regular),
-            size: ipad,
-            name: "redesign-ipad-reflection"
-        )
-        await render(
-            ReflectView(initialSection: .metadata)
-                .environmentObject(appStore),
-            size: ipad,
-            name: "redesign-ipad-export"
-        )
-        await render(
-            ReflectView(initialSection: .metadata).environmentObject(appStore),
-            size: ipad, name: "redesign-ipad-export-outcome", scrollToBottom: true
-        )
-
-        let phoneSetupLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .setup)
-                .environmentObject(appStore)
-                .environmentObject(phoneSetupLiveStore)
-                .environment(\.horizontalSizeClass, .compact),
-            size: phone,
-            name: "redesign-iphone-setup"
-        )
-        let phoneLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .live)
-                .environmentObject(appStore)
-                .environmentObject(phoneLiveStore)
-                .environment(\.horizontalSizeClass, .compact),
-            size: phone,
-            name: "redesign-iphone-live"
-        )
-        XCTAssertFalse(phoneLiveStore.isRecording, "The rendering fixture never represents a real take.")
-        phoneLiveStore.stop()
-        let phoneReflectionLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .reflect)
-                .environmentObject(appStore)
-                .environmentObject(phoneReflectionLiveStore)
-                .environment(\.horizontalSizeClass, .compact),
-            size: phone,
-            name: "redesign-iphone-reflection"
-        )
-        await render(
-            ReflectView(initialSection: .metadata).environmentObject(appStore),
-            size: phone, name: "redesign-iphone-export"
-        )
-        await render(
-            RootTabView(selection: .reflect)
-                .environmentObject(appStore).environmentObject(phoneReflectionLiveStore)
-                .environment(\.horizontalSizeClass, .compact),
-            size: phone, name: "redesign-iphone-notes", scrollToBottom: true
-        )
-        let accessibilityLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .setup)
-                .environmentObject(appStore)
-                .environmentObject(accessibilityLiveStore)
-                .environment(\.horizontalSizeClass, .compact)
-                .dynamicTypeSize(.accessibility3),
-            size: phone,
-            name: "redesign-accessibility-setup"
-        )
-        let darkSetupLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .setup)
-                .environmentObject(appStore).environmentObject(darkSetupLiveStore)
-                .environment(\.horizontalSizeClass, .regular),
-            size: ipad, name: "redesign-ipad-setup-dark", style: .dark
-        )
-        let darkReflectionLiveStore = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .reflect)
-                .environmentObject(appStore).environmentObject(darkReflectionLiveStore)
-                .environment(\.horizontalSizeClass, .compact),
-            size: phone, name: "redesign-iphone-reflection-dark", style: .dark
-        )
-        let emptyStore = AppStore(store: SessionStore(rootDirectory: try makeFixtureRoot()), bootstrapMode: .deferred)
-        let accessibilityCapture = LiveStore(appStore: appStore)
-        await render(
-            RootTabView(selection: .live)
-                .environmentObject(appStore).environmentObject(accessibilityCapture)
-                .environment(\.horizontalSizeClass, .compact)
-                .dynamicTypeSize(.accessibility3),
-            size: phone, name: "redesign-accessibility-live"
-        )
-        accessibilityCapture.stop()
-        await emptyStore.bootstrap()
-        await render(
-            ReflectView().environmentObject(emptyStore),
-            size: phone, name: "redesign-iphone-empty"
-        )
-    }
-
-    @MainActor
-    private func render<Content: View>(
-        _ content: Content, size: CGSize, name: String, scrollToBottom: Bool = false,
-        style: UIUserInterfaceStyle = .light
-    ) async {
-        let host = UIHostingController(rootView: content.environment(\.colorScheme, style == .dark ? .dark : .light))
-        host.overrideUserInterfaceStyle = style
-        let requestedBounds = CGRect(origin: .zero, size: size)
-        let window = UIWindow(frame: requestedBounds)
-        window.overrideUserInterfaceStyle = style
-        let container = UIViewController()
-        window.rootViewController = container
-        container.addChild(host)
-        container.view.addSubview(host.view)
-        host.didMove(toParent: container)
-        host.view.autoresizingMask = []
-        window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        host.view.frame = requestedBounds
-        host.view.bounds = requestedBounds
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        await Task.yield()
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        host.view.frame = requestedBounds
-        host.view.bounds = requestedBounds
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-        XCTAssertEqual(host.view.bounds.size, size, "\(name) must render at its requested review size.")
-
-        if scrollToBottom {
-            let scrollViews = descendantScrollViews(in: host.view)
-            let scrollView = scrollViews.max { $0.contentSize.height < $1.contentSize.height }
-            if let scrollView {
-                let bottom = max(-scrollView.adjustedContentInset.top,
-                    scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
-                scrollView.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-                host.view.layoutIfNeeded()
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            } else {
-                XCTFail("\(name) requires a scrollable surface")
-            }
-        }
-
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
-            host.view.drawHierarchy(in: requestedBounds, afterScreenUpdates: true)
-        }
-        XCTAssertEqual(image.size, size, "\(name) attachment must retain the requested review size.")
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        // Optional local review export: `TEST_RUNNER_SNAPSHOT_DIR=<dir> xcodebuild test …`.
-        if let directory = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"], !directory.isEmpty,
-           let png = image.pngData() {
-            try? png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
-        }
-    }
-
-    @MainActor
-    private func descendantScrollViews(in view: UIView) -> [UIScrollView] {
-        (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap { descendantScrollViews(in: $0) }
-    }
-
     private func makeFixtureRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ScientificVideoSnapshotTests-\(UUID().uuidString)", isDirectory: true)
@@ -515,153 +282,9 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return root
     }
-
-    private func syntheticSession() -> CaptureSession {
-        let grant = documentedGrant(scopes: [.collection, .localReflection, .secondaryUse, .externalSharing])
-        let mediaID = UUID()
-        var annotationValues = EvidenceAnnotation.Values()
-        annotationValues.promptIdentifier = ReflectionPromptID.studentLearningEvidence.rawValue
-        annotationValues.mediaAssetID = mediaID
-        annotationValues.startMilliseconds = 100
-        annotationValues.endMilliseconds = 700
-        annotationValues.note = "Synthetische, menschlich verfasste Notiz zum Vergleichen von Brüchen."
-        annotationValues.authorPseudonym = "R-01"
-
-        var exportValues = ExportEvent.Values()
-        exportValues.operatorPseudonym = "R-01"
-        exportValues.operatorAuthenticationMethod = "deviceOwnerAuthentication"
-        exportValues.includedScopes = [.collection, .localReflection, .secondaryUse, .externalSharing]
-        exportValues.fileDigests = ["session.json": "synthetic"]
-        exportValues.shareActivityIdentifier = "system-share"
-        exportValues.status = .completed
-
-        var context = SessionContext.Values()
-        context.subject = "Mathematik"
-        context.gradeLevel = "6"
-        context.lessonGoal = "Brüche vergleichen"
-        context.schoolOrSite = "Synthetischer Testort"
-
-        var values = CaptureSession.Values()
-        values.title = "Brüche vergleichen · Demo"
-        values.plannedDurationMinutes = 20
-        values.context = SessionContext(context)
-        values.consentGrants = [grant]
-        values.evidenceAnnotations = [EvidenceAnnotation(annotationValues)]
-        values.reflection[.studentLearningEvidence] = annotationValues.note
-        values.exportEvents = [ExportEvent(exportValues)]
-        return CaptureSession(values)
-    }
-
-    private func documentedGrant(scopes: Set<ConsentScope>) -> ConsentGrant {
-        var values = ConsentGrant.Values()
-        values.scopes = scopes
-        values.documentIdentifier = "synthetic-consent"
-        values.documentVersion = "1"
-        values.participantGroupPseudonym = "synthetic-group"
-        values.grantedAt = Date().addingTimeInterval(-60)
-        return ConsentGrant(values)
-    }
-
-    private static func writeSyntheticVideo(to url: URL, gaussianPattern: Bool = false) async throws {
-        let size = CGSize(width: 320, height: 180)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: size.width,
-                AVVideoHeightKey: size.height
-            ]
-        )
-        input.expectsMediaDataInRealTime = false
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: size.width,
-                kCVPixelBufferHeightKey as String: size.height
-            ]
-        )
-        XCTAssertTrue(writer.canAdd(input))
-        writer.add(input)
-        guard writer.startWriting() else {
-            XCTFail(writer.error?.localizedDescription ?? "Synthetic writer could not start.")
-            throw GaussianHostedTestError.videoWriterUnavailable
-        }
-        writer.startSession(atSourceTime: .zero)
-
-        for frame in 0..<30 {
-            guard let buffer = makeSyntheticPixelBuffer(from: adaptor, size: size, frame: frame, gaussianPattern: gaussianPattern) else {
-                writer.cancelWriting()
-                XCTFail("Synthetic video frame could not allocate a pixel buffer")
-                throw GaussianHostedTestError.videoWriterUnavailable
-            }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while !input.isReadyForMoreMediaData, ContinuousClock.now < deadline, writer.status == .writing {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            guard writer.status == .writing, input.isReadyForMoreMediaData else {
-                let failure = writer.error?.localizedDescription ?? "writer status \(writer.status.rawValue)"
-                writer.cancelWriting()
-                XCTFail("Synthetic video writer did not accept frame \(frame) within its bounded readiness deadline: \(failure).")
-                throw GaussianHostedTestError.videoWriterUnavailable
-            }
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)) else {
-                let failure = writer.error?.localizedDescription ?? "unknown writer error"
-                writer.cancelWriting()
-                XCTFail("Synthetic test-pattern frame \(frame) could not be appended: \(failure)")
-                throw GaussianHostedTestError.videoWriterUnavailable
-            }
-        }
-        input.markAsFinished()
-        await withCheckedContinuation { continuation in
-            writer.finishWriting { continuation.resume() }
-        }
-        XCTAssertEqual(writer.status, .completed, writer.error?.localizedDescription ?? "Synthetic test video did not complete.")
-        guard writer.status == .completed else { throw GaussianHostedTestError.videoWriterUnavailable }
-    }
-
-    private static func makeSyntheticPixelBuffer(
-        from adaptor: AVAssetWriterInputPixelBufferAdaptor,
-        size: CGSize,
-        frame: Int,
-        gaussianPattern: Bool
-    ) -> CVPixelBuffer? {
-        var buffer: CVPixelBuffer?
-        guard let pool = adaptor.pixelBufferPool,
-              CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
-              let buffer
-        else { return nil }
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let baseAddress = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
-        let width = Int(size.width)
-        let height = Int(size.height)
-        let pixels = baseAddress.assumingMemoryBound(to: UInt8.self)
-        for y in 0..<height {
-            for x in 0..<width {
-                let index = y * rowBytes + x * 4
-                if gaussianPattern {
-                    // Same spatial gradients/checker as the actual-model macOS smoke;
-                    // two repeated colours alone can yield a correctly rejected flat depth map.
-                    pixels[index] = (x / 20 + y / 20).isMultiple(of: 2) ? 220 : 30
-                    pixels[index + 1] = UInt8(y * 255 / height)
-                    pixels[index + 2] = UInt8(x * 255 / width)
-                } else {
-                    let light = ((x / 32) + (y / 30) + frame / 10).isMultiple(of: 2)
-                    pixels[index] = light ? 72 : 36       // blue
-                    pixels[index + 1] = light ? 116 : 64  // green
-                    pixels[index + 2] = light ? 164 : 92  // red
-                }
-                pixels[index + 3] = 255
-            }
-        }
-        return buffer
-    }
 }
 
-private enum GaussianHostedTestError: Error { case timedOut, generationTimedOut, videoWriterUnavailable, modelMissing, notGenerated }
+private enum GaussianHostedTestError: Error { case timedOut, generationTimedOut, modelMissing, notGenerated }
 
 @MainActor
 private final class GaussianHostedPresentation: ObservableObject {

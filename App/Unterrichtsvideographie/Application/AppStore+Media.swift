@@ -6,12 +6,29 @@ extension AppStore {
         mediaURLs[asset.id]
     }
 
+    /// Runs independently of the view that started it, so changing the area does not hide or repeat it.
+    func startMediaImport(from sourceURL: URL) {
+        guard importTask == nil else { return }
+        importTask = Task { [weak self] in
+            await self?.importMedia(from: sourceURL)
+            self?.importTask = nil
+        }
+    }
+
+    func cancelMediaImport() {
+        mediaImport?.isCancelling = true
+        importTask?.cancel()
+    }
+
     func importMedia(from sourceURL: URL) async {
-        guard persistenceIsReady else { return }
+        guard persistenceIsReady, mediaImport == nil else { return }
+        lastStoreError = nil
         guard session.authorizes(.localReflection) else {
-            lastStoreError = "Videoimport blockiert: aktiver lokaler Freigabedatensatz für Reflexion fehlt."
+            lastStoreError = "Der Videoimport braucht die Freigabe „Lokale Reflexion“."
             return
         }
+        mediaImport = MediaImport(sessionID: session.id, fileName: sourceURL.lastPathComponent)
+        defer { mediaImport = nil }
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
         await importAuthorizedMedia(from: sourceURL, into: session.id)
@@ -24,13 +41,14 @@ extension AppStore {
             importedAsset = asset
             let imported = try await inspectImportedMedia(asset, in: sessionID)
             let persisted = try await persistImportedMedia(imported.asset, in: sessionID)
-            try? await asyncStore.commitImportedMedia(imported.asset, toSession: persisted.id)
             applyImportedMedia(imported, to: persisted)
+            upsertSessionSummary(persisted)
             invalidateCachedPackages(for: persisted.id)
-            await reloadListAsync()
+            try? await asyncStore.commitImportedMedia(imported.asset, toSession: persisted.id)
         } catch {
             await discardUncommittedMedia(importedAsset, from: sessionID)
-            lastStoreError = error.localizedDescription
+            // Cancelling is not a fault.
+            if !Task.isCancelled { lastStoreError = error.localizedDescription }
         }
     }
 

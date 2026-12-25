@@ -2,6 +2,9 @@
 import SwiftUI
 import SessionCore
 
+/// Tells whether the capture session has really stopped.
+typealias CaptureStop = Task<Bool, Never>
+
 /// Records one ephemeral pre-roll speech sample and counts the check only after
 /// the operator has played it to completion. Amplitude metrics alone never set
 /// this acknowledgement.
@@ -32,16 +35,25 @@ final class SpokenAudioCheckModel: NSObject, ObservableObject {
     var playbackCompletion: (() -> Void)?
     var authorization: SpokenAudioCheckAuthorization?
     var currentSession: (() -> CaptureSession)?
+    /// The microphone this check recorded with.
+    var checkedInput: CaptureAudioInput?
+    var currentAudioInput: () -> CaptureAudioInput? = CaptureSessionController.currentAudioInput
+    /// The camera uses the same audio session. Only a check that switched it on may switch it off;
+    /// otherwise a system overlay during a take would cut the sound.
+    var usesAudioSession = false
+    var setAudioSessionActive: (Bool) throws -> Void = { active in
+        try AVAudioSession.sharedInstance().setActive(active, options: active ? [] : .notifyOthersOnDeactivation)
+    }
 
     override init() {
         super.init()
-        cleanupAbandonedFiles()
+        Self.cleanupAbandonedFiles()
     }
 
     func start(
         authorization: SpokenAudioCheckAuthorization,
         currentSession: @escaping () -> CaptureSession,
-        pauseCapture: @escaping () -> Void,
+        pauseCapture: @escaping () -> CaptureStop,
         resumeCapture: @escaping () -> Void,
         playbackCompleted: @escaping () -> Void
     ) {
@@ -56,9 +68,9 @@ final class SpokenAudioCheckModel: NSObject, ObservableObject {
         self.currentSession = currentSession
         self.resumeCapture = resumeCapture
         self.playbackCompletion = playbackCompleted
-        pauseCapture()
+        let captureStop = pauseCapture()
         scheduleAuthorizationExpiry(at: authorization.effectiveExpiresAt)
-        scheduleRecordingStart()
+        scheduleRecordingStart(after: captureStop)
     }
 
     func play() {

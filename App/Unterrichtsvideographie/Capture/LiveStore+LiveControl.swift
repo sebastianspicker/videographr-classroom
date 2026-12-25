@@ -23,8 +23,9 @@ extension LiveStore {
     }
 
     /// The capture boundary prepares only the AVFoundation request after AppStore durably reserves it.
+    /// The screen shows steadied values, so the decision evaluates the current measurement again.
     func beginRecording(
-        readiness: SessionReadiness,
+        readiness _: SessionReadiness,
         allowDespiteWarnings: Bool,
         overrideReason: String,
         operatorPseudonym: String
@@ -34,6 +35,12 @@ extension LiveStore {
             return
         }
         guard !isPreparingRecording else { return }
+        guard verifySpokenAudioCheck(against: system.audioInput()) || allowDespiteWarnings else { return }
+        let readiness = appStore.evaluateReadiness(visual: rawGuidance, audio: audioSample)
+        guard readiness.canRecord || allowDespiteWarnings else {
+            recordStatusMessage = readiness.summaryDE
+            return
+        }
         isPreparingRecording = true
         defer { isPreparingRecording = false }
         let preparation = AppStore.RecordingPreparation(
@@ -52,12 +59,16 @@ extension LiveStore {
             showRecordingPreparationError("Aufnahme blockiert: die vorbereitende Freigabe ist nicht mehr aktiv.")
             return
         }
+        // The microphone may have changed while the session was being saved.
+        guard verifySpokenAudioCheck(against: system.audioInput()) else {
+            await appStore.cancelPreparedRecording(prepared)
+            return
+        }
         let started = startRecording(RecordingStartRequest(
             url: prepared.url,
             stagedURL: prepared.stagedURL,
             allowDespiteWarnings: allowDespiteWarnings,
             readiness: readiness,
-            plannedDurationMinutes: prepared.plannedDurationMinutes,
             sessionID: prepared.sessionID,
             transactionID: prepared.transactionID,
             artifacts: appStore.recordingArtifacts
@@ -73,7 +84,7 @@ extension LiveStore {
     private func scheduleAuthorizationDeadline(for prepared: AppStore.PreparedRecording) {
         captureAuthorizationDeadlineTask?.cancel()
         guard let expiry = prepared.authorization.effectiveExpiresAt else { return }
-        let delay = max(0, expiry.timeIntervalSinceNow - 30)
+        let delay = CaptureAuthorizationDeadline.delay(until: expiry, from: Date())
         let nanoseconds = UInt64(min(delay, Double(UInt64.max) / 1_000_000_000) * 1_000_000_000)
         captureAuthorizationDeadlineTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: nanoseconds) } catch { return }
@@ -81,7 +92,7 @@ extension LiveStore {
             self?.enforceCaptureAuthorization(
                 false,
                 transactionID: prepared.transactionID,
-                reason: "Erforderliche Freigabe läuft in weniger als 30 Sekunden ab - Aufnahme wird finalisiert."
+                reason: .authorizationExpiring
             )
         }
     }
@@ -103,7 +114,9 @@ extension LiveStore {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         liveIsActive = true
-        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        // Every activation tries again, because AVFoundation reports the end of an interruption only
+        // to sessions that were not stopped. If it still holds, it is reported anew.
+        captureIsInterrupted = false
         // Vision is configured by the serial capture owner only after this generation's
         // session has been configured and started. Retagging here could mislabel an old frame.
         isSessionRunning = false
@@ -117,19 +130,24 @@ extension LiveStore {
             isStartingRecording = false
             isRecording = false
             isFinalizingRecording = false
+            // How the last take ended must outlast a new preview. A take that waited for a decision
+            // and got one is history.
+            if lastTakeOutcome?.kind == .kept, latestTakeIsBound, appStore.unresolvedTakeIDs.isEmpty { lastTakeOutcome = nil }
+            recordStatusMessage = latestTakeIsBound ? lastTakeOutcome?.messageDE : nil
         }
-        recordStatusMessage = nil
         invalidateDirectVisualSample()
         experimentalResult = nil
         latestCodingSnapshot = nil
-        audioSample = AudioLevelSample()
+        resetAudioEvidence()
         analysis.reset()
-        recentTransitions = []
         windowedCoding = .empty()
         lastPersistedSnapshotAt = 0
+        refreshFreeCapacity()
         motion.start()
         requestMicThenVideo(generation: generation)
     }
+
+    private var latestTakeIsBound: Bool { latestTake.map { $0.sessionID == boundSessionID } ?? true }
 
     func bind(to sessionID: UUID) {
         guard boundSessionID != sessionID else { return }
@@ -137,16 +155,26 @@ extension LiveStore {
         latestCodingSnapshot = nil
         lastPersistedSnapshotAt = 0
         invalidateDirectVisualSample()
-        audioSample = AudioLevelSample()
-        runtimeStatus.spokenAudioCheckCompleted = false
+        resetAudioEvidence()
+        invalidateSpokenAudioCheck()
+        if activeRecordingTransaction == nil {
+            recordingStartedAt = nil
+            // Length, hints and outcome belong to the latest take. It may have ended while another session
+            // was open, so they wait for the return to its own; screens ask whose take it was.
+            if latestTake == nil {
+                lastTakeOutcome = nil
+                finalRecordingSeconds = nil
+                resetTakeNotes()
+            }
+            recordStatusMessage = latestTakeIsBound ? lastTakeOutcome?.messageDE : nil
+        }
         experimentalResult = nil
         windowedCoding = .empty()
         analysis.reset()
-        recentTransitions = []
     }
 
     private func requestMicThenVideo(generation: Int) {
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let micStatus = system.authorizationStatus(.audio)
         microphoneAuthorizationStatus = micStatus
         if micStatus == .notDetermined {
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
@@ -162,16 +190,16 @@ extension LiveStore {
 
     private func requestVideo(generation: Int) {
         guard liveIsActive, generation == lifecycleGeneration else { return }
-        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let micStatus = system.authorizationStatus(.audio)
         microphoneAuthorizationStatus = micStatus
         guard micStatus == .authorized else {
             startSimulatorFallback(
-                reason: "Mikrofonzugriff erforderlich - Berechtigung in Einstellungen aktivieren.",
+                reason: "Mikrofonzugriff ist nicht erlaubt.",
                 generation: generation
             )
             return
         }
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        let status = system.authorizationStatus(.video)
         authorizationStatus = status
         if status == .authorized {
             configureAndStartSession(generation: generation)
@@ -186,7 +214,7 @@ extension LiveStore {
             return
         }
         startSimulatorFallback(
-            reason: "Keine Kamera-Berechtigung - Demo-Modus mit synthetischem Klassenzimmer",
+            reason: "Kamerazugriff ist nicht erlaubt.",
             generation: generation
         )
     }
@@ -198,22 +226,29 @@ extension LiveStore {
             configureAndStartSession(generation: generation)
             return
         }
-        startSimulatorFallback(reason: "Kamerazugriff verweigert - Demo-Modus", generation: generation)
+        startSimulatorFallback(reason: "Kamerazugriff ist nicht erlaubt.", generation: generation)
     }
 
     /// Tear down motion, timers, Vision state, and the capture session (stop recording first if needed).
-    func stop() {
+    /// The result tells when the camera has really stopped, for whoever needs the microphone next.
+    @discardableResult
+    func stop() -> CaptureStop {
         viewWantsLive = false
         captureAuthorizationDeadlineTask?.cancel()
         captureAuthorizationDeadlineTask = nil
-        suspend()
+        suspend(reason: appIsActive ? .leftCapture : .background)
+        capture.releaseCamera()
+        return Task { [capture] in
+            await withCheckedContinuation { continuation in
+                capture.whenStopped(timeout: 5) { continuation.resume(returning: $0) }
+            }
+        }
     }
 
-    internal func suspend() {
+    internal func suspend(reason: TakeEndReason) {
         guard liveIsActive || isRecording || isFinalizingRecording else { return }
         liveIsActive = false
         isSessionRunning = false
-        UIDevice.current.endGeneratingDeviceOrientationNotifications()
         lifecycleGeneration &+= 1
         motion.stop()
         simulatorTimer?.invalidate()
@@ -223,7 +258,11 @@ extension LiveStore {
         if let transaction = activeRecordingTransaction {
             beginRecordingBackgroundTask(for: transaction)
         }
-        capture.stopAfterRecordingFinalizes()
+        for transaction in deferredArtifactTransactions.keys where !isAwaitingUnlock(transaction) {
+            beginRecordingBackgroundTask(for: transaction)
+        }
+        updateIdleTimer()
+        capture.stopAfterRecordingFinalizes(reason: reason)
     }
 
     internal func resumeIfDesired() {
@@ -232,10 +271,11 @@ extension LiveStore {
     }
 
     func retryCapture() {
-        guard canRetryCapture, viewWantsLive, appIsActive, !captureIsInterrupted else { return }
+        guard canRetryCapture, viewWantsLive, appIsActive, !isStartingRecording, !isRecording else { return }
         runtimeRecoveryAttempts = 0
         canRetryCapture = false
-        suspend()
+        captureIsInterrupted = false
+        suspend(reason: .leftCapture)
         resumeIfDesired()
     }
 
@@ -245,12 +285,28 @@ extension LiveStore {
         recordStatusMessage = "Aufnahme konnte nicht vorbereitet werden: \(message)"
     }
 
+    /// The check has just confirmed that this is still the microphone it recorded with.
     func markSpokenAudioCheckCompleted() {
+        checkedAudioInput = system.audioInput()
         runtimeStatus.spokenAudioCheckCompleted = true
     }
 
     func invalidateSpokenAudioCheck() {
+        checkedAudioInput = nil
         runtimeStatus.spokenAudioCheckCompleted = false
+    }
+
+    /// Withdraws a completed check when the camera session listens to another microphone.
+    @discardableResult
+    internal func verifySpokenAudioCheck(against input: CaptureAudioInput?) -> Bool {
+        guard runtimeStatus.spokenAudioCheckCompleted,
+              !SpokenAudioCheckValidity.holds(checked: checkedAudioInput, current: input)
+        else { return true }
+        invalidateSpokenAudioCheck()
+        if activeRecordingTransaction == nil {
+            recordStatusMessage = SpokenAudioCheckValidity.microphoneChangedDE
+        }
+        return false
     }
 
     /// Live/UI callers should invoke this whenever local collection/reflection authority changes.
@@ -258,7 +314,7 @@ extension LiveStore {
     func enforceCaptureAuthorization(
         _ isAuthorized: Bool,
         transactionID: UUID? = nil,
-        reason: String = "Lokale Freigabe ist nicht mehr aktiv - Aufnahme wird finalisiert."
+        reason: TakeEndReason = .authorizationInactive
     ) {
         guard !isAuthorized, let transaction = activeRecordingTransaction else { return }
         if let transactionID, transaction.transactionID != transactionID { return }
@@ -300,7 +356,7 @@ extension LiveStore {
             return false
         }
         guard captureSessionIsReadyForRecording() else {
-            recordStatusMessage = "Capture-Session nicht bereit oder Aufnahme wird finalisiert."
+            recordStatusMessage = "Die Kamera ist noch nicht bereit, oder die letzte Aufnahme wird noch gesichert."
             return false
         }
         return true
@@ -330,18 +386,15 @@ extension LiveStore {
         privacyCoverIsVisible = true
         frameMetrics = FrameMetrics()
         cvFeatures = .empty
-        var values = GuidanceResult.Values(tips: [], placement: .assess(.init(
-            orientation: OrientationSample(pitchDegrees: 0, rollDegrees: 0),
-            frame: frameMetrics
-        )))
-        values.observability = CaptureObservabilityAssessment(dimensions: [
+        guidanceStabilizer.reset()
+        rawGuidance = GuidanceResult(tips: [], observability: CaptureObservabilityAssessment(dimensions: [
             CaptureObservabilityDimension(.init(
                 id: "currentFrame",
                 labelDE: "Aktuelles Bildsignal",
                 status: .unavailable
             ))
-        ])
-        guidance = GuidanceResult(values)
+        ]))
+        guidance = rawGuidance
     }
 
     private func captureSessionIsReadyForRecording() -> Bool {
@@ -356,6 +409,15 @@ extension LiveStore {
 
     private func prepareRecordingStart(_ transaction: RecordingTransaction, request: RecordingStartRequest) {
         activeRecordingTransaction = transaction
+        latestTake = transaction
+        lastTakeOutcome = nil
+        recordingStartedAt = nil
+        finalRecordingSeconds = nil
+        canRetryCapture = false
+        resetTakeNotes()
+        resourceWarningLog = CaptureResourceWarningLog()
+        // Levels from before the take do not belong into its first observation.
+        _ = audioWindow.drainInterval()
         lastPersistedObservationAt = 0
         lastPersistedSnapshotAt = 0
         stopRequestedDuringStart = false
@@ -364,8 +426,8 @@ extension LiveStore {
         isRecording = false
         isFinalizingRecording = false
         recordStatusMessage = request.allowDespiteWarnings && !request.readiness.canRecord
-            ? "Aufnahme wird gestartet (trotz unvollständiger Readiness)"
-            : "Kontinuierliche Aufnahme wird gestartet"
+            ? "Aufnahme startet trotz technischer Warnungen…"
+            : "Aufnahme startet…"
         armStartAcknowledgementWatchdog(for: transaction)
     }
 
@@ -383,18 +445,20 @@ extension LiveStore {
             return
         }
         guard let transaction = activeRecordingTransaction else { return }
-        requestRecordingStop(transaction: transaction, reason: "Stopp angefordert.")
+        requestRecordingStop(transaction: transaction, reason: .operatorStop)
     }
 
-    private func requestRecordingStop(transaction: RecordingTransaction, reason: String) {
+    private func requestRecordingStop(transaction: RecordingTransaction, reason: TakeEndReason) {
         guard activeRecordingTransaction == transaction, !isFinalizingRecording else { return }
-        persistCaptureObservation(from: guidance, force: true, kind: .transition, note: reason)
+        noteTakeEnd(reason, for: transaction)
+        persistCaptureObservation(from: rawGuidance, force: true, kind: .transition, note: reason.textDE)
         if isStartingRecording {
             stopRequestedDuringStart = true
             recordStatusMessage = "Stopp nach Startbestätigung wird angefordert…"
         } else if isRecording {
             isFinalizingRecording = true
-            recordStatusMessage = "Aufnahme wird finalisiert…"
+            freezeTakeLength()
+            recordStatusMessage = TakeOutcomeText.finalizing(takeEndReasons[transaction])
         } else {
             return
         }

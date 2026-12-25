@@ -47,18 +47,6 @@ enum ClassroomLayoutGeometry {
         return count
     }
 
-    static func meanFaceScale(_ rects: [ImageNormalizedRect]) -> Double {
-        guard !rects.isEmpty else { return 0 }
-        let heights = rects.map(\.height)
-        let meanHeight = heights.reduce(0, +) / Double(heights.count)
-        if meanHeight < 0.03 { return 0.2 }
-        if meanHeight <= 0.14 {
-            return 0.55 + min(0.4, (meanHeight - 0.03) / 0.11 * 0.4)
-        }
-        if meanHeight <= 0.35 { return 0.75 }
-        return max(0.25, 1 - (meanHeight - 0.35))
-    }
-
     private static func assignNeighbors(
         of index: Int,
         centers: [(Double, Double)],

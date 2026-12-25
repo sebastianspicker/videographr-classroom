@@ -72,6 +72,7 @@ enum GaussianFrameError: LocalizedError {
     case persistenceUnavailable
     case staleRequest
     case playbackNotReady
+    case insufficientMemory
 
     var errorDescription: String? {
         switch self {
@@ -89,6 +90,16 @@ enum GaussianFrameError: LocalizedError {
             return "Aufnahme, Sitzung oder Freigabe hat sich geändert. Bitte die Auswahl prüfen und erneut öffnen."
         case .playbackNotReady:
             return "Bitte warten, bis das Video und die gewählte Zeitposition bereit sind, und erneut versuchen."
+        case .insufficientMemory:
+            return "Zu wenig Arbeitsspeicher. Schließen Sie andere Apps und versuchen Sie es erneut."
+        }
+    }
+
+    /// Whether the same still image can succeed without a new launch or another app version.
+    var canRetry: Bool {
+        switch self {
+        case .invalidFrame, .invalidDepth, .insufficientMemory: return true
+        case .modelUnavailable, .unsupportedModel, .persistenceUnavailable, .staleRequest, .playbackNotReady: return false
         }
     }
 }
@@ -98,30 +109,30 @@ enum GaussianGenerationStage: Sendable {
 
     var title: String {
         switch self {
-        case .waiting: return "Lokale Berechnung wird vorbereitet…"
-        case .extractingFrame: return "Standbild wird aus der Aufnahme gelesen…"
-        case .preparingModel: return "Lokales Tiefenmodell wird vorbereitet…"
-        case .estimatingDepth: return "Relative Tiefe wird auf diesem Gerät geschätzt…"
-        case .buildingScene: return "Perspektivansicht wird aufgebaut…"
+        case .waiting: return "Lokale Berechnung wird vorbereitet …"
+        case .extractingFrame: return "Standbild wird aus der Aufnahme gelesen …"
+        case .preparingModel: return "Lokales Tiefenmodell wird vorbereitet …"
+        case .estimatingDepth: return "Relative Tiefe wird auf diesem Gerät geschätzt …"
+        case .buildingScene: return "Perspektivansicht wird aufgebaut …"
         }
     }
 }
 
 enum GaussianFrameGenerator {
     private static let gate = GaussianGenerationGate()
-    private static let models = GaussianModelCache()
+    private static let models = GaussianModelCache<GaussianLoadedModel>()
 
+    /// The build compiles the optional model; an app without it has no such resource.
     static var bundledModelURL: URL? {
         Bundle.main.url(forResource: "DepthAnythingV2SmallF16", withExtension: "mlmodelc")
-            ?? Bundle.main.url(forResource: "DepthAnythingV2SmallF16", withExtension: "mlpackage")
     }
 
-    /// Releases the loaded model; the next generation reloads it from the compiled copy.
+    /// Releases the loaded model, also one that is still loading.
     static func discardCachedModel() {
-        models.removeLoadedModels()
+        models.discard()
     }
 
-    /// Extraction, compilation, inference and geometry execute outside the main actor.
+    /// Extraction, model loading, inference and geometry execute outside the main actor.
     /// Cancellation suppresses results even when native Core ML work is in flight.
     static func generate(
         _ request: GaussianFrameRequest, modelURL: URL?,
@@ -141,7 +152,7 @@ enum GaussianFrameGenerator {
                 guard await isAuthorized() else { throw CancellationError() }
                 // Model preparation reads no recording data, so it overlaps frame extraction.
                 // Core ML loading ignores cancellation; an early exit still awaits it while
-                // holding the gate, and the loaded model stays cached for the next request.
+                // holding the gate, and the loaded model stays cached for a retry.
                 async let preparedModel = loadModel(at: modelURL)
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: request.mediaURL))
                 generator.appliesPreferredTrackTransform = true
@@ -204,18 +215,10 @@ enum GaussianFrameGenerator {
         }
     }
 
-    /// Compiles a package once per process and reuses the loaded model while memory allows.
     private static func loadModel(at modelURL: URL) async throws -> GaussianLoadedModel {
         if let cached = models.model(for: modelURL) { return cached }
-        let loadURL: URL
-        if modelURL.pathExtension == "mlmodelc" {
-            loadURL = modelURL
-        } else if let compiled = models.compiledModel(for: modelURL) {
-            loadURL = compiled
-        } else {
-            loadURL = try await MLModel.compileModel(at: modelURL)
-            models.insertCompiled(loadURL, for: modelURL)
-        }
+        let token = models.beginLoading()
+        let loadURL = modelURL.pathExtension == "mlmodelc" ? modelURL : try await compiledCopy(of: modelURL)
         let configuration = MLModelConfiguration()
         #if targetEnvironment(simulator)
         // Simulator accelerator backends can return a zero depth image
@@ -226,8 +229,28 @@ enum GaussianFrameGenerator {
         configuration.computeUnits = .all
         #endif
         let loaded = GaussianLoadedModel(model: try await MLModel.load(contentsOf: loadURL, configuration: configuration))
-        models.insert(loaded, for: modelURL)
+        models.insert(loaded, for: modelURL, token: token)
         return loaded
+    }
+
+    /// The app never gets here: its bundle holds the compiled model. The check scripts pass the
+    /// package and share one compiled copy, which a newer package replaces.
+    private static func compiledCopy(of package: URL) async throws -> URL {
+        let files = FileManager.default
+        let folder = try files.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("VideographrPerspectiveModel", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        let copy = folder.appendingPathComponent(package.deletingPathExtension().lastPathComponent)
+            .appendingPathExtension("mlmodelc")
+        func changed(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        if let compiledAt = changed(copy), let packagedAt = changed(package), compiledAt > packagedAt { return copy }
+        let fresh = try await MLModel.compileModel(at: package)
+        if files.fileExists(atPath: copy.path) {
+            _ = try files.replaceItemAt(copy, withItemAt: fresh)
+        } else {
+            try files.moveItem(at: fresh, to: copy)
+        }
+        return copy
     }
 
     private static func makeImageBuffer(_ image: CGImage, constraint: MLImageConstraint) throws -> CVPixelBuffer {
@@ -304,46 +327,6 @@ enum GaussianFrameGenerator {
 /// used concurrently even though Core ML types are not declared Sendable.
 private struct GaussianLoadedModel: @unchecked Sendable {
     let model: MLModel
-}
-
-/// NSCache drops the loaded model under memory pressure. The compiled copy stays on
-/// disk for the process lifetime so a reload skips compilation.
-private final class GaussianModelCache: @unchecked Sendable {
-    private final class Entry {
-        let loaded: GaussianLoadedModel
-        init(_ loaded: GaussianLoadedModel) { self.loaded = loaded }
-    }
-
-    private let loadedModels = NSCache<NSURL, Entry>()
-    private let lock = NSLock()
-    private var compiledModels: [URL: URL] = [:]
-
-    func model(for source: URL) -> GaussianLoadedModel? {
-        loadedModels.object(forKey: source as NSURL)?.loaded
-    }
-
-    func insert(_ loaded: GaussianLoadedModel, for source: URL) {
-        loadedModels.setObject(Entry(loaded), forKey: source as NSURL)
-    }
-
-    func removeLoadedModels() {
-        loadedModels.removeAllObjects()
-    }
-
-    func compiledModel(for source: URL) -> URL? {
-        guard let compiled = lock.withLock({ compiledModels[source] }) else { return nil }
-        // The system may purge temporary storage while the app keeps running.
-        return FileManager.default.fileExists(atPath: compiled.path) ? compiled : nil
-    }
-
-    func insertCompiled(_ compiled: URL, for source: URL) {
-        let replaced = lock.withLock { () -> URL? in
-            defer { compiledModels[source] = compiled }
-            return compiledModels[source]
-        }
-        // Only a Core ML-created temporary compilation is removed, never the source model.
-        if let replaced, replaced != compiled { try? FileManager.default.removeItem(at: replaced) }
-    }
 }
 
 /// One native pipeline at a time, including cancelled operations still finishing in Core ML.

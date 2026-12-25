@@ -1,49 +1,36 @@
 import Foundation
 
 extension GuidanceEngine {
-    func blackboardTips(frame: FrameMetrics, cv: CVFeatures) -> [GuidanceTip] {
-        let boardScore = CVFeatureFusion.effectiveBoardScore(frame: frame, cv: cv)
-        let center = CVFeatureFusion.effectiveBoardCenter(frame: frame, cv: cv)
-        let multiCue = cv.analysisSucceeded ? cv.multiCueBoardQuality : 0
-        if boardScore < config.boardMinScore {
-            return [boardMissingTip(cv: cv, multiCue: multiCue)]
+    func blackboardTips(_ cv: CVFeatures) -> [GuidanceTip] {
+        guard cv.analysisSucceeded else { return [] }
+        if config.isBoardMissing(score: CVFeatureFusion.recognisedBoardScore(cv)) {
+            return [boardMissingTip]
         }
-        if boardQualityNeedsWarning(cv: cv, multiCue: multiCue) {
-            return [boardLowQualityTip(multiCue: multiCue)] + boardHighPlacementTips(center)
+        // Placement needs a located board; without an accepted rectangle nothing is said about it.
+        let center = CVFeatureFusion.acceptedBoardCenter(cv: cv)
+        if config.isBoardQualityLow(cv) {
+            return [boardLowQualityTip] + (center.map(boardHighPlacementTips) ?? [])
         }
-        return boardPlacementTips(center)
+        return center.map(boardPlacementTips) ?? []
     }
 
-    private func boardMissingTip(cv: CVFeatures, multiCue: Double) -> GuidanceTip {
+    private var boardMissingTip: GuidanceTip {
         GuidanceTip((
             id: "board-missing",
             category: .blackboard,
             severity: .warning,
-            message: "Tafel/Board kaum erkennbar\(boardCVNote(cv, multiCue: multiCue)). Viele Analysezwecke brauchen die Schreibfläche im Bild.",
-            actionHint: "Standort seitlich-frontal wählen (ca. 30–45° zur Tafel), so dass Tafel + Lehrperson + Teile der Lerngruppe gleichzeitig sichtbar sind."
+            message: "Keine Tafel erkannt.",
+            actionHint: "Seitlich vor die Tafel stellen, sodass Tafel und Personen sichtbar sind."
         ))
     }
 
-    private func boardCVNote(_ cv: CVFeatures, multiCue: Double) -> String {
-        guard cv.analysisSucceeded else { return "" }
-        guard cv.source == .vision || cv.source == .fixture else { return "" }
-        return " (CV multi-cue \(percentText(multiCue)))"
-    }
-
-    private func boardQualityNeedsWarning(cv: CVFeatures, multiCue: Double) -> Bool {
-        guard cv.analysisSucceeded else { return false }
-        guard cv.source != .heuristic else { return false }
-        guard multiCue < config.minMultiCueBoardQuality else { return false }
-        return cv.boardConfidence >= config.boardMinScore
-    }
-
-    private func boardLowQualityTip(multiCue: Double) -> GuidanceTip {
+    private var boardLowQualityTip: GuidanceTip {
         GuidanceTip((
             id: "board-low-quality",
             category: .blackboard,
             severity: .info,
-            message: "Schreibfläche schwach abgesichert (Multi-Cue \(percentText(multiCue))) - Geometrie/Kanten unsicher.",
-            actionHint: "Tafel vollständiger ins Bild holen (breitere Fläche, klare Kanten); seitlich-frontal statt extrem schräg."
+            message: "Die Tafel wird nur unsicher erkannt.",
+            actionHint: "Tafel vollständiger ins Bild nehmen."
         ))
     }
 
@@ -63,8 +50,8 @@ extension GuidanceEngine {
             id: "board-too-low",
             category: .blackboard,
             severity: .info,
-            message: "Tafel liegt relativ tief im Rahmen.",
-            actionHint: "Prüfen: genug Raum über der Tafel ohne Decken-Übermaß; ggf. leicht nach oben schwenken."
+            message: "Die Tafel liegt tief im Bild.",
+            actionHint: "Kamera leicht nach unten neigen."
         ))]
     }
 
@@ -73,19 +60,20 @@ extension GuidanceEngine {
             id: "board-too-high",
             category: .blackboard,
             severity: .warning,
-            message: "Tafel sitzt zu weit oben - darunter fehlt der Interaktionsraum mit SuS.",
-            actionHint: "Ausschnitt nach unten schwenken oder Stativ leicht anheben und nach unten neigen, bis unter der Tafel noch SuS/Lehrperson sichtbar sind."
+            message: "Tafel liegt am oberen Bildrand; oberhalb ist sie womöglich abgeschnitten.",
+            actionHint: "Kamera leicht nach oben neigen, bis die Tafel tiefer im Bild liegt."
         ))
     }
 
+    // Turning the camera towards a side moves the board the other way in the image.
     private func boardHorizontalPlacementTips(_ center: (x: Double, y: Double)) -> [GuidanceTip] {
         if center.x < 0.28 {
             return [GuidanceTip((
                 id: "board-left",
                 category: .blackboard,
                 severity: .info,
-                message: "Tafel stark nach links gerutscht.",
-                actionHint: "Stativ horizontal nach rechts schwenken oder Standort einen Schritt nach links, bis die Tafel zentrierter wirkt (außer bewusste Seitenperspektive)."
+                message: "Die Tafel liegt weit links im Bild.",
+                actionHint: "Kamera nach links schwenken oder einen Schritt nach links gehen."
             ))]
         }
         guard center.x > 0.72 else { return [] }
@@ -93,8 +81,8 @@ extension GuidanceEngine {
             id: "board-right",
             category: .blackboard,
             severity: .info,
-            message: "Tafel stark nach rechts gerutscht.",
-            actionHint: "Horizontal nach links schwenken oder Standort nach rechts versetzen."
+            message: "Die Tafel liegt weit rechts im Bild.",
+            actionHint: "Kamera nach rechts schwenken oder einen Schritt nach rechts gehen."
         ))]
     }
 
@@ -110,28 +98,27 @@ extension GuidanceEngine {
     }
 
     private func personPresenceTips(_ cv: CVFeatures) -> [GuidanceTip] {
-        if !cv.hasPeople && cv.personCoverage < config.minPersonCoverage {
+        if config.arePeopleMissing(cv) {
             return [GuidanceTip((
                 id: "people-missing",
                 category: .people,
                 severity: .warning,
-                message: "Keine Personen/Gesichter erkannt - Unterrichtsvideographie braucht Lehr-Lern-Akteure im Bild.",
-                actionHint: "Kamera auf Lehrperson und Lerngruppe richten (nicht leere Tafelwand allein); Abstand/Zoom so, dass Personen lesbar sind."
+                message: "Keine Personen erkannt.",
+                actionHint: "Kamera auf Lehrperson und Lerngruppe richten."
             ))]
         }
-        guard cv.personCoverage > 0.55 else { return [] }
+        guard cv.personCoverage > config.maxPersonCoverage else { return [] }
         return [GuidanceTip((
             id: "people-too-close",
             category: .people,
             severity: .info,
-            message: "Personen füllen sehr viel Bildfläche - Kontext (Tafel, Raum) kann fehlen.",
-            actionHint: "Etwas zurückgehen oder Weitwinkel, damit Tafel und Interaktionskontext sichtbar bleiben."
+            message: "Personen füllen sehr viel Bildfläche, Tafel und Raum können fehlen.",
+            actionHint: "Etwas weiter zurückgehen."
         ))]
     }
 
     private func personContextEligible(_ cv: CVFeatures) -> Bool {
-        guard cv.personCoverage <= 0.55 else { return false }
-        return cv.hasPeople || cv.personCoverage >= config.minPersonCoverage
+        cv.personCoverage <= config.maxPersonCoverage && !config.arePeopleMissing(cv)
     }
 
     private func personContextTips(_ cv: CVFeatures) -> [GuidanceTip] {
@@ -139,39 +126,36 @@ extension GuidanceEngine {
     }
 
     private func peopleZoneTips(_ cv: CVFeatures) -> [GuidanceTip] {
-        let spatial = cv.peopleSpatialUsefulness
-        guard spatial < config.minPeopleSpatialUsefulness || cv.personMidBandOccupancy < config.minPersonMidBandOccupancy else { return [] }
+        guard config.arePeopleOffZone(cv) else { return [] }
         return [GuidanceTip((
             id: "people-off-zone",
             category: .people,
             severity: .warning,
-            message: "Personen außerhalb der Lehr-Lern-Zone (räumliche Nutzbarkeit \(percentText(spatial)), Mittelband \(percentText(cv.personMidBandOccupancy))).",
-            actionHint: "Ausschnitt so wählen, dass Lehrperson und Lerngruppe im mittleren Bildband unter der Tafel lesbar sind - nicht nur am Bildrand/Boden."
+            message: "Personen liegen eher am Bildrand als in der Bildmitte.",
+            actionHint: "Ausschnitt so wählen, dass die Personen in der Bildmitte sind."
         ))]
     }
 
     private func coPresenceTips(_ cv: CVFeatures) -> [GuidanceTip] {
         let boardCue = cv.multiCueBoardQuality >= config.minMultiCueBoardQuality || cv.boardConfidence >= config.boardMinScore
-        guard boardCue else { return [] }
-        let co = CVFeatureFusion.coPresenceScore(from: cv)
-        guard co < config.minPersonBoardCoPresence else { return [] }
+        guard boardCue, config.isCoPresenceWeak(cv) else { return [] }
         return [GuidanceTip((
             id: "copresence-weak",
             category: .interaction,
             severity: .warning,
-            message: "Tafel und Personen kaum gemeinsam im Analyseausschnitt (Co-Präsenz \(percentText(co))).",
-            actionHint: "Seitlich-frontal so positionieren, dass Schreibfläche und Akteure gleichzeitig sichtbar sind."
+            message: "Tafel und Personen sind kaum gemeinsam zu sehen.",
+            actionHint: "Seitlich vor die Tafel stellen, sodass beides sichtbar ist."
         ))]
     }
 
     private func observationStabilityTips(_ cv: CVFeatures) -> [GuidanceTip] {
-        guard cv.observationStability < config.minObservationStability else { return [] }
+        guard config.isObservationUnsteady(cv) else { return [] }
         return [GuidanceTip((
             id: "cv-unstable",
             category: .motion,
             severity: .info,
-            message: "CV-Beobachtung unruhig (Stabilität \(percentText(cv.observationStability))) - Hinweise können flackern.",
-            actionHint: "Stativ ruhig halten; kurzen Moment warten, bis Tafel/Personen stabil erkannt werden (kontinuierliche Aufnahme nicht ständig reframen)."
+            message: "Die Bildanalyse schwankt noch.",
+            actionHint: "Kamera kurz ruhig halten."
         ))]
     }
 }

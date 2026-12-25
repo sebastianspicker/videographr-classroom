@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+  <img src="docs/brand/logo-light.svg" alt="Videographr" height="56">
+</picture>
+
 # Videographr
 
 > **Archived research project.** This repository is no longer maintained and is provided "as is", without warranty or support. It was part of a research project on recording and reflecting on classroom video in teacher education, with explicit consent scopes and evidence boundaries. Alternatives: [Swivl](https://www.swivl.com/), [ELAN](https://archive.mpi.nl/tla/elan), [Transana](https://www.transana.com/). See [Alternatives](#alternatives).
@@ -31,7 +36,7 @@ This repository contains the source for `v0.1.0-alpha.1`. It does not include a
 signed application, TestFlight build, App Store package, backend, or cloud service.
 
 Explore the [static interactive demo](https://sebastianspicker.github.io/videographr-classroom/)
-with synthetic fixture data. It demonstrates the current five-tab workflow but
+with synthetic fixture data. It shows the steps Sitzung, Aufnahme and Reflexion but
 does not access a camera or microphone, read files, persist data, or create exports.
 
 The study package contains metadata and reflection notes. The recorded or imported
@@ -63,34 +68,40 @@ repository does not authorize the collection of classroom or minor data.
 - Report direct observations for framing, stability, light, visual availability,
   and basic audio signals, including missing and unavailable states.
 - Require device-owner authentication before showing local app content.
-- Attach reflection notes to time points or time ranges in local media.
+- Attach reflection notes to time points or time ranges in local media, and see
+  them on a timeline under the video.
 - Import local media through a bounded copy operation.
 - Export a metadata-only `.videographrstudy` package with declared file
   membership, SHA-256 digests, and provenance.
 - Browse a German-language reference catalogue for recording methods, technology,
   and external devices.
 
-Evidence-safe mode is the default. Experimental mode stores separately labeled,
-rule-based hypotheses only when protocol metadata is present. Those hypotheses do
-not determine recording readiness, consent, export authority, or reflection content.
+Evidence-safe mode is the default; the app calls it "Standardmodus". Experimental mode
+stores separately labeled, rule-based hypotheses only when protocol metadata is present.
+Those hypotheses do not determine recording readiness, consent, export authority, or
+reflection content.
+
+If a developer bundles a depth model, experimental mode can also show one paused
+frame of a video from slightly different angles. The depth is estimated from a
+single image and not measured. See [Gaussian perspective](docs/GAUSSIAN_SPLATS.md).
 
 ## Limitations
 
-- Simulator runs use synthetic capture observations and reject recording attempts.
+- Simulator runs have no camera, mark missing signals as unavailable, and reject
+  recording attempts.
 - Camera and microphone capture, audio routes, interruptions, background behavior,
   file protection while locked, storage pressure, thermal behavior, and long takes
   still require physical-device validation.
 - The app supports one local operator. It has no accounts, roles, remote
   administration, synchronization, portal upload, or multi-camera workflow.
 - If the app is terminated during a take, the partial file is kept unverified. In
-  Reflect the operator can check and attach it, or discard it. Whether such files
+  Reflexion the operator can check and attach it, or discard it. Whether such files
   are playable has not been validated on devices.
 - The app does not edit recorded media.
-- Study-package export does not include the recorded or imported MP4. The app
+- Study-package export does not include the recorded or imported video. The app
   currently has no separate video-export operation.
 - Experimental output has no human-rater or psychometric validation.
 - No educational-effectiveness study has been completed.
-- Final 1024 by 1024 App Store icon artwork is not present.
 - Stored schemas and interfaces are not stable.
 
 ## Requirements
@@ -138,24 +149,26 @@ User-entered configuration is stored with each local session.
 | Area | Stored values |
 |---|---|
 | Session context | Title, purpose, subject, lesson goal, planned duration, and teaching situation |
-| Operating mode | Evidence-safe or protocol-gated experimental research |
+| Operating mode | Evidence-safe ("Standardmodus") or protocol-gated experimental research |
 | Consent | Grant identifier, version, participant-group pseudonym, scopes, effective time, optional expiry, withdrawal, and retention |
 | Capture | Operator pseudonym, readiness decision, override reason when applicable, runtime status, and take lifecycle |
 | Export | Authorized content scopes, package membership, digests, provenance, and share-attempt state |
 
 ## Usage
 
-1. Open Setup and create or select a session.
-2. Enter the session context and save the required consent scopes.
-3. Open Live and review the reported capture conditions.
-4. Complete the spoken-audio check.
-5. Record one take on a physical device, import one regular MP4 up to 20 GiB, or
-   inspect the synthetic state in Simulator.
-6. Open Reflect and add notes linked to the available media timeline.
-7. Export a metadata-only study package when the required consent scopes are
-   active. The package does not contain the video.
+The interface is German. Its areas are named in quotes.
 
-Learn contains the German-language reference catalogue. Info describes the
+1. Open "Sitzung" and create or select a session.
+2. Enter the session context and document the required consent scopes.
+3. Open "Aufnahme" and review the reported capture conditions.
+4. Complete the spoken-audio check ("Sprechprobe").
+5. Record one take on a physical device. A session holds one own recording; the other
+   areas stay locked while it runs. Or import a regular MP4 up to 20 GiB in "Reflexion".
+6. Open "Reflexion" and add notes to moments or ranges on the timeline.
+7. Export a metadata-only study package ("Metadatenpaket") when the required consent
+   scopes are active. The package does not contain the video.
+
+"Referenz" contains the German-language reference catalogue. "Info" describes the
 implemented evidence boundary and platform behavior.
 
 ## Repository structure
@@ -164,11 +177,16 @@ implemented evidence boundary and platform behavior.
 |---|---|
 | `App/Unterrichtsvideographie/` | SwiftUI app, lifecycle, Apple-framework adapters, resources, and property list |
 | `App/Unterrichtsvideographie.xcodeproj/` | iOS app project configuration |
+| `App/UnterrichtsvideographieAppTests/` | App unit tests that need no capture hardware |
+| `ContractTests/` | Public tests of stored format, consent and package content |
 | `Sources/GuidanceEngine/` | Pure capture-observation and evidence-boundary logic |
 | `Sources/SessionCore/` | Session, consent, persistence, recording, reflection, import, and export domain logic |
+| `Sources/ExperimentalResearch/` | Opt-in, unvalidated hypotheses and perspective geometry |
 | `Sources/LearnContent/` | German-language reference catalogue |
 | `scripts/` | Release and repository-hygiene checks |
 | `docs/` | Architecture, evaluation, research scope, references, and release notes |
+| `docs/demo/` | Static web demo |
+| `docs/brand/` | Logo files |
 | `.github/workflows/ci.yml` | macOS CI job that runs the release gate |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component boundaries and
@@ -189,8 +207,9 @@ swift build --disable-sandbox \
 ```
 
 The CI workflow runs automatically for Dependabot-authored pull requests targeting
-`main`, and can also be started manually. Security scans may run on all pull
-requests, pushes to `main`, and a weekly schedule. Pages deployment requires a
+`main`, and can also be started manually. A publication hygiene check runs on pull
+requests, pushes to `main`, and a weekly schedule; it looks for files and text that do
+not belong in a public repository and is no code security scan. Pages deployment requires a
 manual dispatch from `main`.
 
 ## Testing
@@ -201,18 +220,10 @@ Run the complete local release gate from the repository root:
 bash scripts/verify_release.sh
 ```
 
-The gate runs:
-
-- repository hygiene checks
-- Bash syntax checks and ShellCheck when installed
-- property-list and Xcode project syntax checks
-- a release Swift package build
-- hardware-free Xcode app-unit tests on an iPhone Simulator
-- Xcode Release analysis for a generic iOS Simulator
-- an app build for a generic iOS Simulator
-
-[RELEASING.md](RELEASING.md) describes every gate step. Package-level unit suites
-are maintained outside this public repository.
+[RELEASING.md](RELEASING.md) describes every step of the gate. `ContractTests/` checks the
+stored format, consent and package content with invented data; run it alone with
+`swift test --disable-sandbox`. The larger package-level suites are maintained outside this
+public repository.
 
 ## Deployment and operation
 
@@ -233,6 +244,8 @@ The application does not upload them.
   tap "Geräteeigentümer authentifizieren".
 - Simulator warnings about camera, microphone, or motion hardware are expected.
   Simulator recording is intentionally rejected.
+- If a recording is offered with "Prüfen und übernehmen", the app was closed or could
+  not check the file at the end of the take. The file is kept until you decide.
 - Physical-device signing errors require a local Apple Developer team and signing
   configuration.
 

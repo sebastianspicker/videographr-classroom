@@ -6,7 +6,7 @@ extension SetupView {
         let query = sessionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return appStore.allSessions }
         return appStore.allSessions.filter { session in
-            [session.title, session.purpose.titleDE, session.context.subject, session.context.gradeLevel]
+            [session.title, session.purpose.titleDE, session.context.lessonDE]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -15,13 +15,16 @@ extension SetupView {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xl) {
+                    storeError
+                    listingNotice
                     Button {
+                        sheetRequest = .create
                         appStore.newSession()
-                        showingSessions = false
                     } label: {
                         Label("Neue Sitzung anlegen", systemImage: "plus")
                     }
-                    .buttonStyle(InkButtonStyle(kind: .primary))
+                    .buttonStyle(ActionButtonStyle(kind: .primary))
+                    .disabled(sheetRequest != nil)
                     .accessibilityIdentifier("setup.newSession")
 
                     if appStore.allSessions.isEmpty {
@@ -29,20 +32,21 @@ extension SetupView {
                             Text("Noch keine gespeicherten Sitzungen")
                                 .font(Typeface.section)
                             Text("Legen Sie eine Sitzung an. Sie bleibt auf diesem Gerät; ein Video können Sie auch später zur Reflexion importieren.")
-                                .font(Typeface.proseSmall)
+                                .font(Typeface.callout)
                                 .foregroundStyle(Ink.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(.top, Space.l)
                     } else {
                         savedSessions
                     }
+                    unreadableItems
                 }
                 .padding(.horizontal, Space.gutterCompact)
                 .padding(.vertical, Space.xl)
                 .frame(maxWidth: Space.measure, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Sitzungen auf diesem Gerät")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -50,9 +54,19 @@ extension SetupView {
                     Button("Fertig") { showingSessions = false }
                 }
             }
-            .paperSurface()
-            .confirmationDialog(
-                "Sitzung und lokale Aufnahme löschen?",
+            .pageSurface()
+            .onAppear { sheetRequest = nil }
+            .onChange(of: appStore.session.id) { previous, current in
+                switch sheetRequest {
+                case .create where current != previous, .open(current): showingSessions = false
+                default: break
+                }
+            }
+            .onChange(of: appStore.allSessions.map(\.id)) { previous, current in
+                if current.count < previous.count { announce("Sitzung gelöscht") }
+            }
+            .alert(
+                "Sitzung löschen?",
                 isPresented: Binding(
                     get: { sessionPendingDeletion != nil },
                     set: { if !$0 { sessionPendingDeletion = nil } }
@@ -61,40 +75,58 @@ extension SetupView {
             ) { selected in
                 Button("Unwiderruflich löschen", role: .destructive) {
                     appStore.deleteSessionAndMedia(selected.id)
-                    sessionPendingDeletion = nil
                 }
+                Button("Abbrechen", role: .cancel) {}
             } message: { selected in
-                Text("„\(selected.title)“ und zugehörige lokale Medien werden gelöscht. Importquellen und bereits weitergegebene Kopien bleiben bestehen.")
+                Text(SessionRowSummary(session: selected).deletionDE)
+            }
+            .alert(
+                "\(unreadableItemPendingDeletion?.titleDE ?? "") löschen?",
+                isPresented: Binding(
+                    get: { unreadableItemPendingDeletion != nil },
+                    set: { if !$0 { unreadableItemPendingDeletion = nil } }
+                ),
+                presenting: unreadableItemPendingDeletion
+            ) { item in
+                Button("Unwiderruflich löschen", role: .destructive) { appStore.deleteUnreadableItem(item) }
+                Button("Abbrechen", role: .cancel) {}
+            } message: { item in
+                Text(item.deletionDE)
             }
         }
     }
 
-    @ViewBuilder
-    var savedSessions: some View {
-        let sessions = filteredSessions
-        VStack(alignment: .leading, spacing: Space.m) {
+    private var savedSessions: some View {
+        let sessions = filteredSessions, total = appStore.allSessions.count
+        return VStack(alignment: .leading, spacing: Space.m) {
             HStack(spacing: Space.s) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(Ink.tertiary)
                     .accessibilityHidden(true)
                 TextField("Titel, Fach, Klasse oder Zweck", text: $sessionSearchQuery)
                     .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($focusedField, equals: .sessionSearch)
                     .accessibilityLabel("Sitzungen suchen")
                     .accessibilityIdentifier("setup.sessions.search")
             }
-            .writingLine()
+            .fieldInput()
 
-            FormLabel("\(sessions.count) von \(appStore.allSessions.count) Sitzungen")
-                .padding(.top, Space.s)
+            FieldLabel(
+                sessions.count == total
+                    ? "\(total) \(total == 1 ? "Sitzung" : "Sitzungen")"
+                    : "\(sessions.count) von \(total) Sitzungen"
+            )
+            .padding(.top, Space.s)
 
             if sessions.isEmpty {
                 Text("Keine Sitzung passt zu „\(sessionSearchQuery)“.")
-                    .font(Typeface.proseSmall)
+                    .font(Typeface.callout)
                     .foregroundStyle(Ink.secondary)
                     .padding(.vertical, Space.l)
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    Rule(strong: true)
+                    Rule()
                     ForEach(sessions) { session in
                         sessionRow(session)
                         Rule()
@@ -104,62 +136,116 @@ extension SetupView {
         }
     }
 
-    private func sessionRow(_ session: CaptureSession) -> some View {
-        let isOpen = session.id == appStore.session.id
-        return HStack(alignment: .top, spacing: Space.m) {
-            Button {
-                appStore.select(session.id)
-            } label: {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                        Text(session.title.isEmpty ? "Ohne Titel" : session.title)
-                            .font(Typeface.heading)
-                            .foregroundStyle(Ink.primary)
-                            .multilineTextAlignment(.leading)
-                        if isOpen {
-                            FormLabel("geöffnet", small: true)
+    @ViewBuilder
+    private var unreadableItems: some View {
+        if !appStore.unreadableItems.isEmpty {
+            VStack(alignment: .leading, spacing: Space.m) {
+                FieldLabel("Nicht lesbar")
+                Text("Diese Dateien kann die App nicht öffnen. Sie bleiben auf dem Gerät, bis Sie sie löschen.")
+                    .font(Typeface.callout)
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Rule()
+                    ForEach(appStore.unreadableItems) { item in
+                        HStack(alignment: .top, spacing: Space.s) {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                StatusMark(item.titleDE, kind: .attention)
+                                Text(item.detailDE)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(Ink.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                            deleteButton("\(item.titleDE), \(item.detailDE), löschen") { unreadableItemPendingDeletion = item }
                         }
-                    }
-                    Text("\(session.purpose.titleDE) · \(session.context.subject.isEmpty ? "ohne Fach" : session.context.subject) · \(session.plannedDurationMinutes) Min.")
-                        .font(Typeface.valueSmall)
-                        .foregroundStyle(Ink.instrument)
-                        .multilineTextAlignment(.leading)
-                    if session.setupComplete {
-                        StatusMark("Startbedingungen vollständig", kind: .secured)
-                    } else {
-                        StatusMark("Vorbereitung unvollständig", kind: .open)
+                        .padding(.vertical, Space.m)
+                        Rule()
                     }
                 }
+            }
+            .accessibilityIdentifier("setup.unreadableItems")
+        }
+    }
+
+    private func deleteButton(_ spoken: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(Typeface.body)
+                .foregroundStyle(Ink.secondary)
+                .frame(minWidth: Space.target, minHeight: Space.target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(spoken)
+    }
+
+    private func open(_ session: CaptureSession) {
+        guard session.id != appStore.session.id else {
+            showingSessions = false
+            return
+        }
+        sheetRequest = .open(session.id)
+        appStore.select(session.id)
+    }
+
+    private func sessionRow(_ session: CaptureSession) -> some View {
+        let isOpen = session.id == appStore.session.id
+        let summary = SessionRowSummary(session: session)
+        return HStack(alignment: .top, spacing: Space.s) {
+            Button { open(session) } label: {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s) { rowTitle(summary, isOpen: isOpen) }
+                        VStack(alignment: .leading, spacing: Space.xxs) { rowTitle(summary, isOpen: isOpen) }
+                    }
+                    Text([summary.dateDE, summary.lessonDE].compactMap { $0 }.joined(separator: ", "))
+                        .font(Typeface.callout)
+                        .foregroundStyle(Ink.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.l) { rowContent(summary) }
+                        VStack(alignment: .leading, spacing: Space.xxs) { rowContent(summary) }
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, Space.m)
-                .padding(.leading, Space.m)
+                .padding(.leading, isOpen ? Space.m : 0)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(isOpen ? Ink.human : Color.clear).frame(width: 2)
+                    if isOpen { Rectangle().fill(Ink.human).frame(width: 3) }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(sheetRequest != nil)
+            .accessibilityLabel(summary.spokenDE)
             .accessibilityAddTraits(isOpen ? .isSelected : [])
             .accessibilityIdentifier("setup.session.\(session.id.uuidString)")
-            .contextMenu {
-                Button("Sitzung und Medien löschen", role: .destructive) {
-                    sessionPendingDeletion = session
-                }
-            }
 
-            Menu {
-                Button("Sitzung und Medien löschen", systemImage: "trash", role: .destructive) {
-                    sessionPendingDeletion = session
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(Ink.secondary)
-                    .frame(width: Space.target, height: Space.target)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Aktionen für \(session.title.isEmpty ? "Ohne Titel" : session.title)")
-            .padding(.top, Space.s)
+            deleteButton("Sitzung „\(summary.titleDE)“ vom \(summary.dateDE) löschen") { sessionPendingDeletion = session }
+                .padding(.top, Space.xs)
         }
+    }
+
+    @ViewBuilder
+    private func rowTitle(_ summary: SessionRowSummary, isOpen: Bool) -> some View {
+        Text(summary.titleDE)
+            .font(Typeface.heading)
+            .foregroundStyle(Ink.primary)
+        if isOpen {
+            Text("Geöffnet")
+                .font(Typeface.labelSmall)
+                .foregroundStyle(Ink.human)
+        }
+    }
+
+    @ViewBuilder
+    private func rowContent(_ summary: SessionRowSummary) -> some View {
+        StatusMark(summary.recordingDE, kind: summary.hasRecording ? .secured : .open)
+        Text(summary.notesDE)
+            .font(Typeface.callout)
+            .foregroundStyle(Ink.secondary)
     }
 }

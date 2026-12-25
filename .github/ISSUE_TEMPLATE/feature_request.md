@@ -13,7 +13,7 @@ labels: enhancement
 
 ## Evidence and scope
 
-- [ ] Fits the current [scientific-alpha contract](../../docs/SCIENTIFIC_ALPHA.md)
+- [ ] Fits the current [scientific-alpha contract](https://github.com/sebastianspicker/videographr-classroom/blob/main/docs/SCIENTIFIC_ALPHA.md)
 - [ ] Uses direct observations or user-authored evidence
 - [ ] Does not present an unvalidated pedagogical construct as a measurement
 - [ ] Identifies any new consent, retention, privacy, or device-validation requirement

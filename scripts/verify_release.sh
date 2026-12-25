@@ -14,22 +14,27 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify_public_hygiene.py
 echo "==> Static Pages demo"
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify_demo.py
 
-echo "==> Model download bounds"
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.test_prepare_gaussian_model scripts.test_public_hygiene
+echo "==> Python unit tests"
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
 
 echo "==> Script syntax"
-bash -n scripts/*.sh
+for script in scripts/*.sh; do
+  bash -n "$script"
+done
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck scripts/*.sh
 fi
 echo "==> Plist and Xcode project syntax"
-plutil -lint App/Unterrichtsvideographie/Info.plist
+plutil -lint App/Unterrichtsvideographie/Info.plist App/Unterrichtsvideographie/PrivacyInfo.xcprivacy
 plutil -lint App/Unterrichtsvideographie.xcodeproj/project.pbxproj
 
 echo "==> Release Swift build"
 swift build --disable-sandbox -c release \
   -Xswiftc -strict-concurrency=complete \
   -Xswiftc -warnings-as-errors
+
+echo "==> Contract tests"
+swift test --disable-sandbox --filter ContractTests
 
 echo "==> App unit tests"
 SIMULATOR_ID="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/select_simulator.py)"
@@ -52,6 +57,10 @@ if [ "${app_test_status}" -ne 0 ]; then
     || echo "No test-result summary could be read from the result bundle." >&2
   exit "${app_test_status}"
 fi
+# Skipped tests need the optional local depth model, see docs/GAUSSIAN_SPLATS.md.
+xcrun xcresulttool get test-results summary --path "${RESULT_BUNDLE}" \
+  | grep -E '"(passed|skipped|failed)Tests"' \
+  || echo "No test counts could be read from the result bundle."
 rm -rf -- "${RESULT_BUNDLE_DIR}"
 
 echo "==> Xcode Release analysis"
@@ -67,6 +76,7 @@ echo "==> App build"
 xcodebuild -quiet \
   -project App/Unterrichtsvideographie.xcodeproj \
   -scheme Unterrichtsvideographie \
+  -configuration Release \
   -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO \
   build

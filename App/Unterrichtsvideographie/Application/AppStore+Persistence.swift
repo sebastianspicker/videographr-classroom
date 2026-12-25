@@ -56,6 +56,8 @@ extension AppStore {
                 replaceSession(merged)
                 saveState = .unsaved
             }
+            if lastStoreError == lastSaveError { lastStoreError = nil }
+            lastSaveError = nil
             if mediaSignature(for: session) != previousMediaSignature
                 || mediaSignature(for: session) != mediaResolutionSignature {
                 await refreshMediaURLs()
@@ -75,6 +77,7 @@ extension AppStore {
             latestAppliedPersistenceOperation = operation
             let message = error.localizedDescription
             saveState = .failed(message)
+            lastSaveError = message
             lastStoreError = message
             return false
         }
@@ -83,8 +86,7 @@ extension AppStore {
     func reloadListAsync() async {
         do {
             let listing = try await asyncStore.listSessionSummariesWithDiagnostics()
-            allSessions = listing.sessions
-            applyListingDiagnostics(listing)
+            applyListing(listing)
         } catch {
             lastStoreError = error.localizedDescription
         }
@@ -94,18 +96,12 @@ extension AppStore {
         guard session.id == persisted.id else { return }
         persistenceOperationSequence &+= 1
         latestAppliedPersistenceOperation = persistenceOperationSequence
-        let hydrated = preservingHydratedHistories(in: persisted, from: session)
-        if savedRevision < editRevision {
-            var merged = hydrated
-            merged.mergeDraftFields(from: session)
-            replaceSession(merged)
-            saveState = .unsaved
-        } else {
-            replaceSession(hydrated)
-            savedRevision = editRevision
-            saveState = .saved
-        }
-        lastStoreError = nil
+        // `persisted` may be older than an edit that was saved while the caller was waiting, and
+        // this session is the only writer of its draft fields.
+        var merged = preservingHydratedHistories(in: persisted, from: session)
+        merged.mergeDraftFields(from: session)
+        replaceSession(merged)
+        saveState = savedRevision < editRevision ? .unsaved : .saved
         upsertSessionSummary(persisted)
     }
 
@@ -120,6 +116,9 @@ extension AppStore {
         }
         if merged.codingSnapshots.isEmpty, !current.codingSnapshots.isEmpty {
             merged.codingSnapshots = current.codingSnapshots
+            // Derived from the snapshots; the copy on disk stops at the last full save.
+            merged.codingTimeline = current.codingTimeline
+            merged.latestCodingSnapshot = current.latestCodingSnapshot
         }
         return merged
     }
@@ -146,7 +145,7 @@ extension AppStore {
         }
     }
 
-    private func upsertSessionSummary(_ persisted: CaptureSession) {
+    func upsertSessionSummary(_ persisted: CaptureSession) {
         var summary = persisted
         summary.captureObservations.removeAll()
         summary.codingSnapshots.removeAll()
@@ -160,26 +159,45 @@ extension AppStore {
     }
 
     func verifyStorageCapacity(for plannedMinutes: Int) throws {
-        let values = try store.rootDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        guard let available = values.volumeAvailableCapacityForImportantUsage else { return }
-        let required = Int64(plannedMinutes) * 60 * CaptureCapacity.estimatedBytesPerSecond
-            + CaptureCapacity.minimumFreeCapacityBytes
-        guard available >= required else {
+        guard let available = try CaptureCapacity.availableBytes(at: store.rootDirectory) else { return }
+        guard available >= CaptureCapacity.requiredBytes(plannedMinutes: plannedMinutes) else {
             throw CocoaError(.fileWriteOutOfSpace, userInfo: [
                 NSLocalizedDescriptionKey: "Zu wenig freier Speicher für \(plannedMinutes) Minuten plus Sicherheitsreserve."
             ])
         }
     }
 
-    func applyListingDiagnostics(_ listing: SessionStoreListing) {
-        guard !listing.failures.isEmpty else {
-            if case .failed = saveState { return }
-            lastStoreError = nil
-            return
-        }
-        lastStoreError = listing.failures.map {
-            "\($0.fileName): \($0.errorDescription)"
-        }.joined(separator: "\n")
+    /// Free space for the hint below the planned duration. The query can take a moment, so it runs
+    /// off the main thread.
+    func availableCapacityBytes() async -> Int64? {
+        let directory = store.rootDirectory
+        return await Task.detached(priority: .utility) {
+            (try? CaptureCapacity.availableBytes(at: directory)) ?? nil
+        }.value
+    }
+
+    func dismissListingProblems() {
+        dismissedListingProblems.formUnion(listingProblems)
+        listingProblems = []
+    }
+
+    func applyListing(_ listing: SessionStoreListing) {
+        // Everything unreadable at once means the files are locked, not that the sessions are gone.
+        if !listing.sessions.isEmpty || listing.failures.isEmpty { allSessions = listing.sessions }
+        unreadableItems = listing.unreadableItems
+        listingProblems = listing.failures.map { "\($0.fileName): \($0.errorDescription)" }
+            .filter { !dismissedListingProblems.contains($0) }
+    }
+
+    /// Catches up with what could not be read or stored while the app was away or the device locked.
+    func sceneDidBecomeActive() async {
+        guard persistenceIsReady else { return }
+        await reloadListAsync()
+        await failOpenTakesAgain()
+        await markOpenTakesAgain()
+        await discardWithdrawnTakes(sessionID: session.id)
+        await refreshUnresolvedTakes()
+        await removeAbandonedPackages()
     }
 
     func applyReconciliationStatus(_ report: RecordingArtifactReconciliationReport) {
@@ -187,25 +205,24 @@ extension AppStore {
         notes.append(contentsOf: report.diagnostics.map {
             "Aufnahmeartefakt \($0.fileName) wurde nicht verändert: \($0.reason.localizedDescription)"
         })
-        guard !notes.isEmpty else { return }
-        lastStoreError = [lastStoreError, notes.joined(separator: "\n")]
-            .compactMap { $0 }
-            .joined(separator: "\n")
+        startupNotices += notes
     }
 
     private func reconciliationSummaryNotes(
         _ report: RecordingArtifactReconciliationReport
     ) -> [String] {
-        [
+        let counts: [(Int, String)] = [
             (report.removedStagingFileNames.count, "Unterbrochene Aufnahme bereinigt"),
+            (report.removedImportStagingFileNames.count, "Unterbrochener Videoimport bereinigt"),
             (
                 report.preservedInterruptedTakeFileNames.count,
-                "Unterbrochene Aufnahme aufbewahrt, in Reflektieren prüfen oder verwerfen"
+                "Unterbrochene Aufnahme aufbewahrt, in der Reflexion prüfen oder verwerfen"
             ),
             (report.relinkedSessionIDs.count, "Abgeschlossene Aufnahme wieder zugeordnet"),
             (report.restoredQuarantineFileNames.count, "Unterbrochene Medienbereinigung zurückgerollt"),
             (report.removedQuarantineFileNames.count, "Abgeschlossene Medienbereinigung abgeschlossen")
-        ].compactMap { count, label in
+        ]
+        return counts.compactMap { count, label in
             count == 0 ? nil : "\(label): \(count)"
         }
     }
@@ -215,16 +232,16 @@ extension AppStore {
         if !report.removedOrphanJournalFileNames.isEmpty {
             notes.append("Verwaiste Beobachtungsjournale bereinigt: \(report.removedOrphanJournalFileNames.count)")
         }
+        if !report.removedOrphanCodingJournalFileNames.isEmpty {
+            notes.append("Verwaiste Kodierungsjournale bereinigt: \(report.removedOrphanCodingJournalFileNames.count)")
+        }
         if !report.removedOrphanImportedFileNames.isEmpty {
             notes.append("Nicht zugeordnete Videoimporte bereinigt: \(report.removedOrphanImportedFileNames.count)")
         }
         notes.append(contentsOf: report.diagnostics.map {
             "Persistenzartefakt \($0.fileName) wurde nicht verändert: \($0.reason.localizedDescription)"
         })
-        guard !notes.isEmpty else { return }
-        lastStoreError = [lastStoreError, notes.joined(separator: "\n")]
-            .compactMap { $0 }
-            .joined(separator: "\n")
+        startupNotices += notes
     }
 
     static func makeSession(buildProvenance: BuildProvenance) -> CaptureSession {
@@ -241,31 +258,58 @@ extension AppStore {
         return SessionStore()
     }
 
-    func deleteSessionAndMedia(_ id: UUID) {
-        Task { [weak self] in
-            guard let self, await self.flushPendingChanges() else { return }
+    func deleteUnreadableItem(_ item: UnreadableStoreItem) {
+        guard persistenceIsReady else { return }
+        lastStoreError = nil
+        Task {
             do {
-                try await self.asyncStore.deleteSessionAndMedia(id: id)
+                try await asyncStore.deleteUnreadableItem(item)
+            } catch {
+                lastStoreError = "\(item.titleDE) konnte nicht gelöscht werden: \(error.localizedDescription)"
+            }
+            await reloadListAsync()
+        }
+    }
+
+    /// Deletes a session with its media. An unsavable draft must not prevent this: deleting is how
+    /// the operator frees space, and the draft of a deleted session is given up with it.
+    func deleteSessionAndMedia(_ id: UUID) {
+        guard persistenceIsReady else { return }
+        lastStoreError = nil
+        Task { [weak self] in
+            guard let self else { return }
+            if self.session.id == id {
+                let pendingAutosave = self.autosaveTask
+                pendingAutosave?.cancel()
+                self.autosaveTask = nil
+                await pendingAutosave?.value
+            }
+            do {
+                let remainingFiles = try await self.asyncStore.deleteSessionAndMedia(id: id)
                 await self.packageWriter.removeUnleasedPackages(for: id)
-                self.lastStoreError = nil
+                self.allSessions.removeAll { $0.id == id }
+                if self.session.id == id { await self.activateNextSession() }
                 await self.reloadListAsync()
-                if self.session.id == id {
-                    if let nextID = self.allSessions.first?.id,
-                       let loaded = try await self.asyncStore.load(id: nextID) {
-                        self.replaceSession(loaded)
-                    } else {
-                        self.replaceSession(Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe)))
-                    }
-                    self.activeSessionGeneration &+= 1
-                    self.editRevision = 0
-                    self.savedRevision = 0
-                    self.saveState = .saved
-                    await self.refreshMediaURLs()
-                    self.studyPackageURL = nil
+                if remainingFiles > 0 {
+                    self.lastStoreError = remainingFiles == 1
+                        ? "Eine Videodatei der gelöschten Sitzung ließ sich noch nicht entfernen. Die App versucht es beim nächsten Start erneut."
+                        : "\(remainingFiles) Videodateien der gelöschten Sitzung ließen sich noch nicht entfernen. Die App versucht es beim nächsten Start erneut."
                 }
             } catch {
                 self.lastStoreError = error.localizedDescription
+                if self.savedRevision < self.editRevision { self.scheduleAutosave(delayNanoseconds: 0) }
             }
         }
+    }
+
+    private func activateNextSession() async {
+        for candidate in allSessions {
+            guard let loaded = try? await loadForActivation(candidate.id) else { continue }
+            return await activate(loaded.session, journalStatus: loaded.journalStatus)
+        }
+        await activate(
+            Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe)),
+            journalStatus: SessionJournalStatus()
+        )
     }
 }

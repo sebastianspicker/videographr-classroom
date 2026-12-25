@@ -50,6 +50,12 @@ final class AppStore: ObservableObject {
         let packageURL: URL
     }
 
+    struct MediaImport: Equatable {
+        let sessionID: UUID
+        let fileName: String
+        var isCancelling = false
+    }
+
     struct RecordingPreparation {
         let transactionID: UUID
         let readiness: SessionReadiness
@@ -62,7 +68,24 @@ final class AppStore: ObservableObject {
     @Published var allSessions: [CaptureSession] = []
     @Published var saveState: SaveState = .saved
     @Published var studyPackageURL: URL?
+    /// The last failed action. Stays until it is dismissed or the next action starts.
     @Published var lastStoreError: String?
+    /// What startup repaired or kept. Information, not a fault.
+    @Published var startupNotices: [String] = []
+    /// Session files that could not be read when the list was last loaded.
+    @Published var listingProblems: [String] = []
+    /// Notices the operator closed. The list is read again on every return to the app.
+    var dismissedListingProblems: Set<String> = []
+    /// Damaged sessions and videos without a session, offered for deletion in the list.
+    @Published var unreadableItems: [UnreadableStoreItem] = []
+    /// Nil when the active session's journals could not be read at all.
+    @Published private(set) var journalStatus: SessionJournalStatus? = SessionJournalStatus()
+    /// Interrupted takes of the active session that wait for the operator's decision.
+    @Published private(set) var unresolvedTakeIDs: [UUID] = []
+    @Published var mediaImport: MediaImport?
+    @Published var isPreparingExport = false
+    /// Export whose share sheet is open. Kept here because the views disappear when the app locks.
+    @Published var preparedExport: PreparedExport?
     @Published private(set) var bootstrapState: BootstrapState = .loading
     @Published private(set) var mediaURLs: [UUID: URL] = [:]
 
@@ -80,6 +103,8 @@ final class AppStore: ObservableObject {
     var editRevision = 0
     var savedRevision = 0
     var activeSessionGeneration = 0
+    /// Loading takes different lengths of time; only the latest request to open a session may do so.
+    private var latestSwitch = 0
     var persistenceOperationSequence = 0
     var latestAppliedPersistenceOperation = 0
     var persistenceWillStoreHook: (@MainActor @Sendable (Int) async throws -> Void)?
@@ -87,6 +112,16 @@ final class AppStore: ObservableObject {
     var mediaResolutionSignature: [UUID: String] = [:]
     /// Takes prepared in this process; only takes from an earlier process count as interrupted.
     var recordingTransactionsOfThisLaunch: Set<UUID> = []
+    /// Takes of this launch whose files or records were out of reach, usually behind the device lock.
+    var takesToMarkAgain: [RecordingTransaction] = []
+    /// Takes that never recorded anything but could not be closed as failed, for example on a full disk.
+    var takesToFailAgain: [UUID: (sessionID: UUID, reason: String)] = [:]
+    var sceneIsInBackground = false
+    var isPreparingTake = false
+    var lastSaveError: String?
+    var importTask: Task<Void, Never>?
+    /// Packages whose share sheet vanished without a result; the receiving app may still be copying.
+    var abandonedPackageURLs: [URL] = []
 
     init(store: SessionStore? = nil, bootstrapMode: BootstrapMode = .automatic) {
         let store = store ?? Self.defaultStore()
@@ -113,26 +148,20 @@ final class AppStore: ObservableObject {
         bootstrapIsRunning = true
         bootstrapState = .loading
         lastStoreError = nil
+        startupNotices = []
         defer { bootstrapIsRunning = false }
+        SpokenAudioCheckModel.cleanupAbandonedFiles()
         do {
             async let packageReconciliation: Void = packageWriter.reconcileStartupArtifacts()
             let result = try await asyncStore.bootstrapPersistence()
             await packageReconciliation
-            var recovered = result.activeSession
-                ?? Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe))
-            if recovered.buildProvenance == nil, recovered.takeManifests.isEmpty {
-                recovered.buildProvenance = BuildProvenanceFactory.capture(for: recovered.operatingMode)
-            }
-            session = recovered
-            activeSessionGeneration &+= 1
-            allSessions = result.listing.sessions
-            editRevision = 0
-            savedRevision = 0
-            saveState = .saved
-            applyListingDiagnostics(result.listing)
+            applyListing(result.listing)
             applyReconciliationStatus(result.recordingReconciliation)
             applyPersistenceReconciliationStatus(result.persistenceReconciliation)
-            await refreshMediaURLs()
+            await activate(
+                result.activeSession ?? Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe)),
+                journalStatus: result.activeSession == nil ? SessionJournalStatus() : result.activeSessionJournalStatus
+            )
             bootstrapState = .ready
         } catch {
             let message = error.localizedDescription
@@ -142,6 +171,50 @@ final class AppStore: ObservableObject {
     }
 
     var persistenceIsReady: Bool { bootstrapState == .ready }
+
+    /// Makes `next` the active session. The previous draft must already be saved or given up.
+    func activate(_ next: CaptureSession, journalStatus: SessionJournalStatus?) async {
+        var next = next
+        if next.buildProvenance == nil, next.takeManifests.isEmpty {
+            next.buildProvenance = BuildProvenanceFactory.capture(for: next.operatingMode)
+        }
+        session = next
+        self.journalStatus = journalStatus
+        activeSessionGeneration &+= 1
+        editRevision = 0
+        savedRevision = 0
+        saveState = .saved
+        studyPackageURL = nil
+        replaceMediaURLs([:])
+        mediaResolutionSignature = [:]
+        await refreshMediaURLs()
+        await refreshUnresolvedTakes()
+        // The app may have ended between storing a withdrawal and deleting its take.
+        if next.hasOpenTake { await discardWithdrawnTakes(sessionID: next.id) }
+    }
+
+    /// Reads a session for activation. Unreadable journals cost their histories, not the session.
+    func loadForActivation(_ id: UUID) async throws -> (session: CaptureSession, journalStatus: SessionJournalStatus?)? {
+        if let loaded = try? await asyncStore.loadWithJournalStatus(id: id) {
+            return (loaded.session, loaded.journalStatus)
+        }
+        return try await asyncStore.loadMetadataOnly(id: id).map { ($0, nil) }
+    }
+
+    func refreshUnresolvedTakes() async {
+        let sessionID = session.id
+        let pending = await pendingInterruptedTakeIDs()
+        guard session.id == sessionID else { return }
+        unresolvedTakeIDs = pending
+    }
+
+    /// What is missing from the active session's measurement history, or nil.
+    var journalProblemDE: String? {
+        guard let journalStatus else {
+            return "Die Messprotokolle dieser Sitzung sind nicht lesbar. Video und Notizen sind davon nicht betroffen."
+        }
+        return journalStatus.localizedDescription
+    }
 
     func replaceMediaURLs(_ resolved: [UUID: URL]) {
         mediaURLs = resolved
@@ -214,23 +287,86 @@ final class AppStore: ObservableObject {
         return true
     }
 
-    /// Replaces active scoped grants while retaining withdrawn records for auditability.
-    func updateConsentGrant(_ draft: ConsentGrantDraft) {
+    /// Why consent and mode are fixed right now, or nil. A take is bound to the grants and mode it
+    /// started with; replacing them before it is attached would read as a withdrawal and delete it.
+    var settingsBlockerDE: String? {
+        let openTakes = session.takeManifests
+            .filter { RecordingStateMachine.isFinalizable($0) && takesToFailAgain[$0.id] == nil }
+        if isPreparingTake || openTakes.contains(where: { recordingTransactionsOfThisLaunch.contains($0.id) }) {
+            return "Freigaben und Modus lassen sich ändern, sobald die Aufnahme gesichert ist."
+        }
+        guard !openTakes.isEmpty else { return nil }
+        return "Eine unterbrochene Aufnahme ist an diese Freigaben gebunden. "
+            + "Entscheiden Sie in der Reflexion zuerst, ob Sie sie übernehmen oder verwerfen."
+    }
+
+    /// Documents consent. Earlier grants stay in the record as withdrawn.
+    @discardableResult
+    func updateConsentGrant(_ draft: ConsentGrantDraft) -> Bool {
+        changeSettings { $0.replaceConsentGrants(with: draft, at: Date()) }
+    }
+
+    /// Whether the file of a take of this launch is still being checked and saved.
+    var takeIsBeingSecured: Bool {
+        session.takeManifests.contains {
+            RecordingStateMachine.isFinalizable($0) && takesToFailAgain[$0.id] == nil && !unresolvedTakeIDs.contains($0.id)
+        }
+    }
+
+    /// Withdrawal is possible at any time, and takes without a place in the session go with it: one that
+    /// is still being saved is refused and deleted, an interrupted one as soon as the withdrawal is stored.
+    func withdrawConsent() {
         guard persistenceIsReady else { return }
-        edit { $0.replaceConsentGrants(with: draft, at: Date()) }
+        edit { $0.withdrawConsentGrants(at: Date()) }
         scheduleAutosave(delayNanoseconds: 0)
+        let sessionID = session.id
+        Task {
+            guard await flushPendingChanges() else { return }
+            await discardWithdrawnTakes(sessionID: sessionID)
+        }
     }
 
-    func activateExperimentalMode(protocol reference: ResearchProtocolReference) {
-        edit { $0.activateExperimentalMode(protocol: reference) }
+    @discardableResult
+    func activateExperimentalMode(protocol reference: ResearchProtocolReference) -> Bool {
+        changeSettings { $0.activateExperimentalMode(protocol: reference) }
     }
 
-    func returnToEvidenceSafe() {
-        edit { $0.returnToEvidenceSafe() }
+    @discardableResult
+    func returnToEvidenceSafe() -> Bool {
+        changeSettings { $0.returnToEvidenceSafe() }
     }
 
-    func removeAnnotation(id: EvidenceAnnotation.ID) {
-        edit { $0.removeAnnotation(id: id) }
+    private func changeSettings(_ mutate: (inout CaptureSession) -> Void) -> Bool {
+        guard persistenceIsReady else { return false }
+        if let settingsBlockerDE {
+            lastStoreError = settingsBlockerDE
+            return false
+        }
+        edit(mutate)
+        scheduleAutosave(delayNanoseconds: 0)
+        return true
+    }
+
+    /// Adds a note, or replaces the one with the same ID at its place.
+    func saveAnnotation(_ annotation: EvidenceAnnotation) {
+        edit { session in
+            if let index = session.evidenceAnnotations.firstIndex(where: { $0.id == annotation.id }) {
+                session.evidenceAnnotations[index] = annotation
+            } else {
+                session.evidenceAnnotations.append(annotation)
+            }
+        }
+    }
+
+    @discardableResult
+    func removeAnnotation(id: EvidenceAnnotation.ID) -> RemovedNote? {
+        var removed: RemovedNote?
+        edit { removed = $0.removeNote(id: id) }
+        return removed
+    }
+
+    func restoreAnnotation(_ removed: RemovedNote) {
+        edit { $0.restore(removed) }
     }
 
     /// Resolves a protected media file without exposing the repository to views.
@@ -238,15 +374,21 @@ final class AppStore: ObservableObject {
         try? await asyncStore.validatedMediaURL(for: asset, sessionID: sessionID)
     }
 
+    private func beginSwitch() -> Int {
+        latestSwitch += 1
+        return latestSwitch
+    }
+
     func newSession() {
         guard persistenceIsReady else { return }
+        lastStoreError = nil
+        let request = beginSwitch()
         Task { [weak self] in
-            guard let self, await self.flushPendingChanges() else { return }
-            self.session = Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe))
-            self.activeSessionGeneration &+= 1
-            self.replaceMediaURLs([:])
-            self.mediaResolutionSignature = [:]
-            self.studyPackageURL = nil
+            guard let self, await self.flushPendingChanges(), request == self.latestSwitch else { return }
+            await self.activate(
+                Self.makeSession(buildProvenance: BuildProvenanceFactory.capture(for: .evidenceSafe)),
+                journalStatus: SessionJournalStatus()
+            )
             self.markDirty()
             _ = await self.flushPendingChanges()
         }
@@ -254,24 +396,18 @@ final class AppStore: ObservableObject {
 
     func select(_ id: UUID) {
         guard persistenceIsReady else { return }
+        lastStoreError = nil
+        let request = beginSwitch()
         Task { [weak self] in
             guard let self, await self.flushPendingChanges() else { return }
             do {
-                guard var loaded = try await self.asyncStore.load(id: id) else {
+                let loaded = try await self.loadForActivation(id)
+                guard request == self.latestSwitch else { return }
+                guard let loaded else {
                     self.lastStoreError = "Die ausgewählte Sitzung wurde nicht gefunden."
                     return
                 }
-                if loaded.buildProvenance == nil, loaded.takeManifests.isEmpty {
-                    loaded.buildProvenance = BuildProvenanceFactory.capture(for: loaded.operatingMode)
-                }
-                self.session = loaded
-                self.activeSessionGeneration &+= 1
-                self.editRevision = 0
-                self.savedRevision = 0
-                self.saveState = .saved
-                self.lastStoreError = nil
-                await self.refreshMediaURLs()
-                self.studyPackageURL = nil
+                await self.activate(loaded.session, journalStatus: loaded.journalStatus)
             } catch {
                 self.lastStoreError = error.localizedDescription
             }

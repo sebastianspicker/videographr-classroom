@@ -105,9 +105,15 @@ public struct PedagogicalCodingWindow: Equatable, Sendable {
         let layout = mostRecentMode(samples.map(\.layoutPattern)) ?? last.layoutPattern
         let assignments = PedagogicalCodingResult.Assignments(ipnDimensions: ipn, timssActivities: timss, gtiDimensions: gti)
         let primaryCodes = PedagogicalCodingResult.PrimaryCodes(timss: primary, gti: primaryGTI)
-        let content = PedagogicalCodingResult.Content(assignments: assignments, primaryCodes: primaryCodes, overallConfidence: confidence, summaryDE: "Zeitfenster (\(samples.count)): TIMSS \(primary.titleDE); GTI \(primaryGTI.titleDE); Szene \(scene.titleDE); Layout \(layout.titleDE).")
+        let content = PedagogicalCodingResult.Content(assignments: assignments, primaryCodes: primaryCodes, overallConfidence: confidence, summaryDE: summaryDE(timss: primary, gti: primaryGTI, scene: scene, layout: layout))
         let context = PedagogicalCodingResult.Context(sceneType: scene, teachingSituation: last.teachingSituation, layoutPattern: layout, analysisFocus: last.analysisFocus)
         return PedagogicalCodingResult(.init(content: content, context: context))
+    }
+
+    func summaryDE(
+        timss: TIMSSActivityCode, gti: GTIQualityCode, scene: TeachingSceneType, layout: ClassroomLayoutPattern
+    ) -> String {
+        "Zeitfenster (\(samples.count)): TIMSS \(timss.titleDE); GTI \(gti.titleDE); Szene \(scene.titleDE); Layout \(layout.titleDE)."
     }
 
     private func rankedBefore(

@@ -8,7 +8,6 @@ struct SceneInput {
     let peopleSignal: Double
     let co: Double
     let multi: Double
-    let mid: Double
     let layout: ClassroomLayoutPattern
     let textDensity: Double
     let secondaryBoard: Double
@@ -22,7 +21,6 @@ struct SceneInput {
         peopleSignal = max(cv.peopleSpatialUsefulness, min(1, Double(peopleN) / 4.0))
         co = CVFeatureFusion.coPresenceScore(from: cv)
         multi = min(1, Double(max(0, peopleN - 1)) / 4.0)
-        mid = cv.personMidBandOccupancy
         layout = signals.layoutPattern
         textDensity = cv.boardTextDensity
         secondaryBoard = cv.secondaryWritingSurfaceSupport
@@ -32,7 +30,6 @@ struct SceneInput {
 
     var effectiveBoard: Double { min(1, board + 0.08 * textDensity + 0.06 * secondaryBoard) }
     var hasBoard: Bool { effectiveBoard >= 0.40 }
-    var hasPeople: Bool { peopleN > 0 || peopleSignal >= 0.15 }
 }
 
 private struct MatchScoreInput {

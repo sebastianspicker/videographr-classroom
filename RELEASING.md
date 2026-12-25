@@ -28,11 +28,12 @@ This file is the single description of the gate; other documents link here.
    experimental code in `GuidanceEngine`, no `FileManager` in
    `SessionCore/Domain`, app code outside `Application/` reaching persistence only
    through `AppStore`, and every app Swift file referenced in the Xcode project.
-2. `scripts/verify_public_hygiene.py` and `scripts/verify_demo.py`.
+2. `scripts/verify_public_hygiene.py`, `scripts/verify_demo.py`, and the unit tests of
+   the Python scripts.
 3. Shell syntax (plus ShellCheck when installed) and `plutil` lint of the
-   Info.plist and Xcode project.
+   Info.plist, privacy manifest and Xcode project.
 4. A Release Swift build with complete concurrency checking and warnings as
-   errors.
+   errors, then the public contract tests (`swift test --filter ContractTests`).
 5. Hardware-free Xcode app-unit tests on an iPhone Simulator, then
    signing-disabled Xcode Release Simulator analysis and build.
    If the app-unit tests fail, the gate prints the test-result summary from

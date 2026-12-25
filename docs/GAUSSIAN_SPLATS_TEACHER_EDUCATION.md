@@ -1,6 +1,6 @@
 # Gaussian splats and perspective taking in teacher education
 
-Research rationale and evaluation proposal · 30 September 2026
+Research rationale and evaluation proposal
 
 This document explains why controllable viewpoints are worth investigating in
 teacher education, and what Videographr's current experiment can and cannot
@@ -122,7 +122,7 @@ key events or teaching ratings.
 Some categories favored conventional video: participants noticed more
 managing-instruction events, driven by negative events. Thus, the full results
 are more nuanced than a blanket claim of no noticing differences. Feeling more
-present is not the same as learning more. [Gold and Windscheid 2020, sections 3.1 and 3.2 and Table 4](https://www.teachertoolkit.co.uk/wp-content/uploads/2025/02/1-s2.0-S0360131520301585-main.pdf)
+present is not the same as learning more. [Gold and Windscheid 2020, sections 3.1 and 3.2 and Table 4](https://doi.org/10.1016/j.compedu.2020.103960)
 
 This is a focused rationale, not a systematic review. The cited education
 studies concern video-based learning and viewing formats; none establishes the

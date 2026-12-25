@@ -32,6 +32,11 @@ let package = Package(
             name: "SessionCore",
             dependencies: ["GuidanceEngine"],
             path: "Sources/SessionCore"
+        ),
+        .testTarget(
+            name: "ContractTests",
+            dependencies: ["SessionCore"],
+            path: "ContractTests"
         )
     ]
 )

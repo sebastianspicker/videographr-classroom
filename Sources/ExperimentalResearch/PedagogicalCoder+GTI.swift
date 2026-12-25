@@ -104,10 +104,10 @@ private func gtiRationale(_ code: GTIQualityCode) -> String {
 private func faceScaleProxy(_ peopleN: Int) -> Double { min(1, Double(max(1, peopleN)) / 5.0) }
 
 private func sceneValue(_ scene: TeachingSceneType, values: [TeachingSceneType: Double], fallback: Double) -> Double { values[scene] ?? fallback }
-private func managementScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.wholeRoomOverview: 0.9, .transitionMoment: 0.9, .boardCentricFrontal: 0.7, .teacherDemonstration: 0.7, .multiPersonGroup: 0.55, .circleDiscussion: 0.55, .experimentSpread: 0.5, .individualSeatwork: 0.5], fallback: 0.35) }
+private func managementScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.wholeRoomOverview: 0.9, .boardCentricFrontal: 0.7, .teacherDemonstration: 0.7, .multiPersonGroup: 0.55, .circleDiscussion: 0.55, .experimentSpread: 0.5, .individualSeatwork: 0.5], fallback: 0.35) }
 private func managementLayout(_ layout: ClassroomLayoutPattern) -> Double { [.wholeRoomDense: 0.85, .frontalRows: 0.85, .multiCluster: 0.65, .circleLike: 0.65][layout] ?? 0.4 }
 private func socialEmotionalScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.circleDiscussion: 0.88, .multiPersonGroup: 0.88, .dialoguePair: 0.7, .wholeRoomOverview: 0.5, .individualSeatwork: 0.35], fallback: 0.4) }
-private func instructionScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.boardCentricFrontal: 0.88, .studentAtBoard: 0.88, .teacherDemonstration: 0.88, .dialoguePair: 0.7, .experimentSpread: 0.7, .multiPersonGroup: 0.6, .circleDiscussion: 0.6, .transitionMoment: 0.3], fallback: 0.35) }
+private func instructionScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.boardCentricFrontal: 0.88, .studentAtBoard: 0.88, .teacherDemonstration: 0.88, .dialoguePair: 0.7, .experimentSpread: 0.7, .multiPersonGroup: 0.6, .circleDiscussion: 0.6], fallback: 0.35) }
 private func discourseScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.dialoguePair: 0.9, .circleDiscussion: 0.9, .boardCentricFrontal: 0.55, .multiPersonGroup: 0.55, .studentAtBoard: 0.45, .teacherDemonstration: 0.45], fallback: 0.25) }
 private func cognitiveScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.studentAtBoard: 0.85, .teacherDemonstration: 0.85, .boardCentricFrontal: 0.85, .experimentSpread: 0.82, .dialoguePair: 0.55, .multiPersonGroup: 0.55, .individualSeatwork: 0.5], fallback: 0.25) }
 private func assessmentScene(_ scene: TeachingSceneType) -> Double { sceneValue(scene, values: [.dialoguePair: 0.88, .circleDiscussion: 0.7, .studentAtBoard: 0.7, .boardCentricFrontal: 0.45, .multiPersonGroup: 0.45], fallback: 0.22) }
@@ -116,14 +116,8 @@ public enum GTIQualityCode: String, Codable, CaseIterable, Sendable, Identifiabl
     case classroomManagement, socialEmotionalSupport, instructionalQuality, studentEngagementProxy
     case discourseQuality, subjectClarity, cognitiveEngagement, assessmentFeedback
     public var id: String { rawValue }
-    public var domain: String {
-        if self == .classroomManagement { return "classroomManagement" }
-        if self == .socialEmotionalSupport || self == .studentEngagementProxy { return "socialEmotionalSupport" }
-        return "instruction"
-    }
     public var titleDE: String {
-        let titles: [GTIQualityCode: String] = [.classroomManagement: "Klassenführung (GTI)", .socialEmotionalSupport: "Sozial-emotionale Unterstützung (GTI)", .instructionalQuality: "Unterrichtsqualität / Instruction (GTI)", .studentEngagementProxy: "SuS-Engagement (Proxy)", .discourseQuality: "Diskursqualität (GTI/TALIS)", .subjectClarity: "Fachliche Klarheit (GTI)", .cognitiveEngagement: "Kognitive Aktivierung (GTI)", .assessmentFeedback: "Formatives Feedback (GTI)"]
+        let titles: [GTIQualityCode: String] = [.classroomManagement: "Klassenführung (GTI)", .socialEmotionalSupport: "Sozial-emotionale Unterstützung (GTI)", .instructionalQuality: "Unterrichtsqualität (GTI)", .studentEngagementProxy: "SuS-Engagement (Proxy)", .discourseQuality: "Diskursqualität (GTI/TALIS)", .subjectClarity: "Fachliche Klarheit (GTI)", .cognitiveEngagement: "Kognitive Aktivierung (GTI)", .assessmentFeedback: "Formatives Feedback (GTI)"]
         return titles[self] ?? rawValue
     }
-    public var researchNoteDE: String { "OECD GTI / TALIS Video software proxy - not multi-rater validated ground truth." }
 }

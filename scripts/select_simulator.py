@@ -4,8 +4,40 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
+
+# The app's deployment target; older runtimes cannot run its tests.
+MINIMUM_IOS = (17, 0)
+
+
+def ios_version(runtime_identifier: str) -> tuple[int, ...] | None:
+    match = re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime_identifier)
+    return tuple(int(part) for part in match.group(1).split("-")) if match else None
+
+
+def select_identifier(devices: dict[str, list[dict]]) -> str | None:
+    """Newest usable iOS runtime first, then the first iPhone by name and identifier."""
+    runtimes = sorted(
+        (
+            (version, runtime)
+            for runtime in devices
+            if (version := ios_version(runtime)) and version >= MINIMUM_IOS
+        ),
+        reverse=True,
+    )
+    for _, runtime in runtimes:
+        candidates = [
+            device
+            for device in devices[runtime]
+            if device.get("isAvailable")
+            and "iPhone" in device.get("deviceTypeIdentifier", "")
+            and device.get("udid")
+        ]
+        if candidates:
+            return min(candidates, key=lambda device: (device.get("name", ""), device["udid"]))["udid"]
+    return None
 
 
 def main() -> int:
@@ -34,23 +66,16 @@ def main() -> int:
         print(f"could not parse available simulators: {error}", file=sys.stderr)
         return 1
 
-    candidates = [
-        device
-        for runtime_devices in devices.values()
-        for device in runtime_devices
-        if device.get("isAvailable")
-        and "iPhone" in device.get("deviceTypeIdentifier", "")
-        and device.get("udid")
-    ]
-    if not candidates:
+    selected = select_identifier(devices)
+    if not selected:
         print(
-            "no available iPhone simulator found; boot or install one, or set VIDEOGRAPHR_SIMULATOR_ID",
+            "no available iPhone simulator with iOS 17 or newer found; "
+            "boot or install one, or set VIDEOGRAPHR_SIMULATOR_ID",
             file=sys.stderr,
         )
         return 1
 
-    selected = min(candidates, key=lambda device: (device.get("name", ""), device["udid"]))
-    print(selected["udid"])
+    print(selected)
     return 0
 
 

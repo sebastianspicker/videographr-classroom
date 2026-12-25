@@ -33,23 +33,6 @@ final class OperatorAuthenticationActivationTests: XCTestCase {
 }
 
 final class ReflectionPresentationTests: XCTestCase {
-    func testAnnotationIndexPreservesOrderAndCountsOnlyKnownPrompts() {
-        let prompt = ReflectionPromptID.allCases[0]
-        var values = EvidenceAnnotation.Values()
-        values.promptIdentifier = prompt.rawValue
-        values.createdAt = Date(timeIntervalSince1970: 20)
-        let later = EvidenceAnnotation(values)
-        values.id = UUID()
-        values.createdAt = Date(timeIntervalSince1970: 10)
-        let earlier = EvidenceAnnotation(values)
-        values.id = UUID()
-        values.promptIdentifier = "unrecognized-future-prompt"
-        let index = ReflectionAnnotationIndex([later, EvidenceAnnotation(values), earlier])
-        XCTAssertEqual(index.annotations(for: prompt).map(\.id), [earlier.id, later.id])
-        XCTAssertEqual(index.linkedPromptCount, 1)
-        XCTAssertTrue(index.annotations(for: ReflectionPromptID.allCases[1]).isEmpty)
-    }
-
     @MainActor
     func testPlaybackTracksResolvedMediaAndTearsDownPreviousPlayer() {
         let playback = ReflectionPlaybackModel()

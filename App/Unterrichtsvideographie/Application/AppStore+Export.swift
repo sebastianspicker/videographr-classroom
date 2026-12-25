@@ -12,35 +12,59 @@ private struct ExportPreparation {
 
 extension AppStore {
     /// Builds from a fresh persisted snapshot and durably writes an outbox row before disclosure.
-    func prepareExportForSharing() async -> PreparedExport? {
-        guard persistenceIsReady else { return nil }
+    /// `operatorPseudonym` names the person who shares; without it the record says so.
+    @discardableResult
+    func prepareExportForSharing(operatorPseudonym: String = "") async -> PreparedExport? {
+        guard persistenceIsReady, !isPreparingExport, preparedExport == nil else { return nil }
+        isPreparingExport = true
+        defer { isPreparingExport = false }
+        lastStoreError = nil
         guard await flushPendingChanges() else { return nil }
         do {
-            return try await preparePersistedExport(sessionID: session.id)
+            let prepared = try await preparePersistedExport(
+                sessionID: session.id, operatorPseudonym: OperatorIdentity.recorded(operatorPseudonym)
+            )
+            preparedExport = prepared
+            guard !sceneIsInBackground else {
+                await closeExportWithoutOutcome()
+                lastStoreError = "Die App wurde verlassen, bevor das Paket bereit war. Starten Sie die Weitergabe noch einmal."
+                return nil
+            }
+            // Building takes a moment, and a withdrawal in the meantime counts.
+            guard session.id == prepared.sessionID,
+                  StudyExportProjection.make(from: session).requiredScopes.allSatisfy({ session.authorizes($0) })
+            else {
+                await closeExportWithoutOutcome()
+                lastStoreError = "Sitzung oder Freigaben haben sich geändert, während das Paket entstand. Es wurde nicht weitergegeben."
+                return nil
+            }
+            return prepared
         } catch {
             studyPackageURL = nil
-            lastStoreError = "Forschungspaket konnte nicht freigegeben werden: \(error.localizedDescription)"
+            lastStoreError = "Das Metadatenpaket konnte nicht erstellt werden: \(error.localizedDescription)"
             return nil
         }
     }
 
-    private func preparePersistedExport(sessionID: UUID) async throws -> PreparedExport {
-        guard let source = try await asyncStore.load(id: sessionID) else {
+    private func preparePersistedExport(sessionID: UUID, operatorPseudonym: String) async throws -> PreparedExport {
+        guard let loaded = try await asyncStore.loadWithJournalStatus(id: sessionID) else {
             throw CocoaError(.fileNoSuchFile)
         }
+        let source = loaded.session
         let preparation = try makeExportPreparation(from: source)
         let packageURL = try await packageWriter.build(
             session: source,
+            journalStatus: loaded.journalStatus,
             exportID: preparation.eventID,
             provenance: BuildProvenanceFactory.export
         )
         do {
             let manifest = try await packageWriter.validatedManifest(at: packageURL, expectedSessionID: sessionID)
-            let attempt = makeExportAttempt(preparation, manifest: manifest)
+            let attempt = makeExportAttempt(preparation, manifest: manifest, operatorPseudonym: operatorPseudonym)
             let persisted = try await persistExportAttempt(attempt, sessionID: sessionID, projection: preparation.projection)
             applyPersistedSession(persisted)
+            upsertSessionSummary(persisted)
             studyPackageURL = packageURL
-            await reloadListAsync()
             return PreparedExport(id: preparation.eventID, sessionID: sessionID, packageURL: packageURL)
         } catch {
             await packageWriter.removePackage(at: packageURL)
@@ -53,7 +77,9 @@ extension AppStore {
         let authorizationTime = Date()
         guard projection.requiredScopes.allSatisfy({ source.authorizes($0, at: authorizationTime) }) else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [
-                NSLocalizedDescriptionKey: "Für Sekundärnutzung und externe Freigabe fehlen aktive, inhaltsbezogene Freigaben."
+                NSLocalizedDescriptionKey: "Nötige Freigaben fehlen: "
+                    + projection.requiredScopes.filter { !source.authorizes($0, at: authorizationTime) }
+                        .map(\.titleDE).sorted().joined(separator: ", ") + "."
             ])
         }
         return ExportPreparation(
@@ -66,14 +92,13 @@ extension AppStore {
 
     private func makeExportAttempt(
         _ preparation: ExportPreparation,
-        manifest: StudyExportManifest
+        manifest: StudyExportManifest,
+        operatorPseudonym: String
     ) -> ExportEvent {
         var values = ExportEvent.Values()
         values.id = preparation.eventID
         values.exportedAt = preparation.authorizationTime
-        values.operatorPseudonym = preparation.source.consentGrants
-            .last(where: { $0.authorizes(.externalSharing, at: preparation.authorizationTime) })?
-            .participantGroupPseudonym ?? "local-operator"
+        values.operatorPseudonym = operatorPseudonym
         values.operatorAuthenticationMethod = Self.currentOperatorAuthenticationMethod
         values.includedScopes = manifest.includedScopes
         values.fileDigests = manifest.fileDigests
@@ -108,6 +133,7 @@ extension AppStore {
         failureDescription: String?
     ) async {
         let status = exportStatus(completed: completed, failureDescription: failureDescription)
+        if preparedExport == prepared { preparedExport = nil }
         do {
             let persisted = try await persistExportOutcome(
                 prepared,
@@ -116,11 +142,34 @@ extension AppStore {
                 failureDescription: failureDescription
             )
             applyPersistedSession(persisted)
-            await reloadListAsync()
+            upsertSessionSummary(persisted)
         } catch {
             lastStoreError = exportOutcomeError(completed: completed, error: error)
         }
         await clearPreparedExport(prepared)
+    }
+
+    /// The share sheet disappeared without a result, for example because the app was locked. The
+    /// package stays until the app is active again, because the receiving app may still be copying.
+    func closeExportWithoutOutcome() async {
+        guard let prepared = preparedExport else { return }
+        preparedExport = nil
+        abandonedPackageURLs.append(prepared.packageURL)
+        do {
+            let persisted = try await persistExportOutcome(
+                prepared, status: .outcomeUnknown, shareActivityIdentifier: nil, failureDescription: nil
+            )
+            applyPersistedSession(persisted)
+            upsertSessionSummary(persisted)
+        } catch {
+            // Startup marks attempts without an outcome as unknown as well.
+        }
+    }
+
+    func removeAbandonedPackages() async {
+        let urls = abandonedPackageURLs
+        abandonedPackageURLs = []
+        for url in urls { await packageWriter.removePackage(at: url) }
     }
 
     private func exportStatus(completed: Bool, failureDescription: String?) -> ExportEventStatus {

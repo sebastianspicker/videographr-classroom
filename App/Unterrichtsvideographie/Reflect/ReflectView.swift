@@ -1,6 +1,4 @@
-import AVKit
 import ExperimentalResearch
-import Foundation
 import SessionCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -17,43 +15,66 @@ enum ReflectionAnnotationField: Hashable {
     case end
 }
 
-/// Post-take reflection grounded in user-linked media evidence.
-/// The page reads as a transcript: the player, the person's notes in
-/// Königsblau, and timecodes in the margin.
+/// How video, timeline and notes share the window.
+enum ReflectionLayout: Equatable {
+    /// Video and timeline left, notes right; both scroll on their own.
+    case columns
+    /// The video stays on top, everything else scrolls below it.
+    case stacked
+
+    init(size: CGSize, isAccessibilitySize: Bool) {
+        let isWide = size.width >= 900 || (size.width >= 600 && size.height < 500)
+        self = isWide && !isAccessibilitySize ? .columns : .stacked
+    }
+}
+
+/// The video with its notes on a timeline. What is typed or chosen lives in `InterfaceState`; this
+/// view only keeps what may be lost when the area changes.
 struct ReflectView: View {
     @EnvironmentObject var appStore: AppStore
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(InterfaceState.self) private var sharedInterface: InterfaceState?
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.horizontalSizeClass) var sizeClass
     @Environment(\.scenePhase) var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) var voiceOverIsOn
 
-    @State var selectedAssetID: UUID?
+    /// Used when the view stands alone, as in previews and tests.
+    @State private var ownInterface = InterfaceState(destination: .reflect)
     @State var playback = ReflectionPlaybackModel()
+    @State var isRestoringPosition = false
     @State var gaussianRequest: GaussianFrameRequest?
     @State var gaussianLaunchMessage: String?
     @State var gaussianLaunchID: UUID?
+    @State var researchSummary: ResearchTakeSummary?
     @State var mediaAvailability: [UUID: URL] = [:]
     @State var isCheckingMedia = true
-    @State var rangeStartMilliseconds: Int64?
     @State var isImportingMedia = false
-    @State var isProcessingMediaImport = false
-    @State var preparedExport: AppStore.PreparedExport?
-    @State var pendingExportOutcome: AppStore.PreparedExport?
     @State var exportOutcomeCoordinator: ExportOutcomeCoordinator?
-    @State var isPreparingExport = false
-    @State var focusedPrompt: ReflectionPromptID = .studentLearningEvidence
-    @State var annotationAuthor = ""
-    @State var annotationStartTimecode = ""
-    @State var annotationEndTimecode = ""
-    @State var annotationEditorMessage: String?
+    @State var dismissedExport: AppStore.PreparedExport?
+    /// Times as typed, only while they are not (yet) a valid range.
+    @State var typedStart: String?
+    @State var typedEnd: String?
+    /// Whether those times became the range of the note.
+    @State var typedTimesFit = false
+    @State var composerNotice: ComposerNotice?
     @State var isSavingAnnotation = false
-    @State var interruptedTakeIDs: [UUID] = []
-    @State var interruptedTakeMessage: String?
-    @State var isResolvingInterruptedTake = false
+    @State var selectedNoteID: EvidenceAnnotation.ID?
+    @State var draftPendingDiscard = false
+    /// A video chosen while a draft is open, until the person confirms.
+    @State var assetPendingSwitch: UUID?
+    /// Height of the window without the keyboard.
+    @State private var fullHeight: CGFloat = 0
     @State var interruptedTakePendingDiscard: UUID?
     @FocusState var annotationFocus: ReflectionAnnotationField?
     let onEditSession: () -> Void
     let initialSection: ReflectionSection
     let isReflectionSelected: @MainActor () -> Bool
+
+    struct ComposerNotice: Equatable {
+        let text: String
+        let kind: StatusMark.Kind
+    }
 
     init(
         playback: ReflectionPlaybackModel = ReflectionPlaybackModel(),
@@ -67,257 +88,273 @@ struct ReflectView: View {
         self.isReflectionSelected = isReflectionSelected
     }
 
+    var interface: InterfaceState { sharedInterface ?? ownInterface }
+
     var selectedAsset: SessionMediaAsset? {
-        let assets = appStore.session.mediaAssets
-        guard !assets.isEmpty else { return nil }
-        return assets.first(where: { $0.id == selectedAssetID }) ?? assets.first
+        let assets = appStore.session.reviewableMedia
+        return assets.first(where: { $0.id == interface.selectedAssetID }) ?? assets.first
     }
 
     var selectedMediaURL: URL? {
-        guard let selectedAsset else { return nil }
-        return mediaAvailability[selectedAsset.id]
+        selectedAsset.flatMap { mediaAvailability[$0.id] }
     }
 
-    var hasPlayableSelectedMedia: Bool {
-        selectedMediaURL != nil
-    }
-
-    var activeGrantCount: Int {
-        appStore.session.consentGrants.filter { grant in
-            ConsentScope.allCases.contains { grant.authorizes($0) }
-        }.count
-    }
+    var hasPlayableSelectedMedia: Bool { selectedMediaURL != nil }
+    var mayReflect: Bool { appStore.session.authorizes(.localReflection) }
+    var isAccessibilitySize: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
-        let index = ReflectionAnnotationIndex(appStore.session.evidenceAnnotations)
         NavigationStack {
             Group {
                 if initialSection == .metadata {
                     metadataReview
                 } else {
-                    VStack(spacing: 0) {
-                        GeometryReader { geo in
-                            let wide = geo.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: Space.xl) {
-                                    VStack(alignment: .leading, spacing: Space.s) {
-                                        reflectionStatusHeader(index: index)
-                                        reflectionContextLine
-                                    }
-                                    if let error = appStore.lastStoreError {
-                                        StatusMark(error, kind: .fault, prominent: true)
-                                            .accessibilityIdentifier("reflect.operationError")
-                                    }
-                                    if wide {
-                                        HStack(alignment: .top, spacing: Space.xxl) {
-                                            playerColumn
-                                                .frame(maxWidth: .infinity)
-                                            notesColumn(index: index)
-                                                .frame(width: min(400, geo.size.width * 0.42))
-                                        }
-                                    } else {
-                                        VStack(alignment: .leading, spacing: Space.xxl) {
-                                            playerColumn
-                                            notesColumn(index: index)
-                                        }
-                                    }
-                                    reflectionSupportingSections(index: index)
-                                }
-                                .padding(.horizontal, pageGutter)
-                                .padding(.top, Space.xl)
-                                .padding(.bottom, Space.xxl)
-                                .frame(maxWidth: Space.pageMaximum, alignment: .leading)
-                                .frame(maxWidth: .infinity)
-                            }
-                            .scrollDismissesKeyboard(.immediately)
-                            .accessibilityIdentifier("reflect.scroll")
-                        }
-                    }
-                    .toolbar(.hidden, for: .navigationBar)
+                    reflection.toolbar(.hidden, for: .navigationBar)
                 }
             }
-            .paperSurface()
-            .task(id: ReflectionMediaRequest(sessionID: appStore.session.id, assets: appStore.session.mediaAssets)) {
+            .pageSurface()
+            .task(id: ReflectionMediaRequest(sessionID: appStore.session.id, assets: appStore.session.reviewableMedia)) {
                 await refreshMediaAvailability()
             }
-            .onChange(of: appStore.session.id) { _, _ in interruptedTakeMessage = nil }
-            .task(id: appStore.session.takeManifests.map { "\($0.id)-\($0.effectiveLifecycleState)" }) {
-                interruptedTakeIDs = await appStore.pendingInterruptedTakeIDs()
-            }
-            .task(id: selectedMediaURL) {
-                rangeStartMilliseconds = nil
-                playback.configure(url: selectedMediaURL)
-                populateAnnotationEditorFromPlayback()
-            }
+            .task(id: selectedMediaURL) { await openSelectedMedia() }
             .task(id: gaussianLaunchID) {
                 guard let token = gaussianLaunchID else { return }
                 await beginGaussianExploration(token: token)
             }
-            .onChange(of: selectedAssetID) { _, _ in
-                clearAnnotationEditorMessage()
-            }
-            .onChange(of: focusedPrompt) { _, _ in
-                clearAnnotationEditorMessage()
-            }
-            .onChange(of: annotationAuthor) { _, _ in
-                clearAnnotationEditorMessage()
-            }
-            .onChange(of: annotationStartTimecode) { _, _ in
-                clearAnnotationEditorMessage()
-            }
-            .onChange(of: annotationEndTimecode) { _, _ in
-                clearAnnotationEditorMessage()
-            }
-            .fileImporter(
-                isPresented: $isImportingMedia,
-                allowedContentTypes: [.mpeg4Movie],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case let .success(urls):
-                    guard let url = urls.first else { return }
-                    isProcessingMediaImport = true
-                    Task {
-                        await appStore.importMedia(from: url)
-                        isProcessingMediaImport = false
-                    }
-                case let .failure(error):
-                    appStore.lastStoreError = "Video konnte nicht ausgewählt werden: \(error.localizedDescription)"
-                }
-            }
-            .sheet(item: $preparedExport, onDismiss: recordCancelledExportIfNeeded) { prepared in
-                SystemShareSheet(items: [prepared.packageURL]) { completed, activityIdentifier, failure in
-                    recordActivityExportOutcome(
-                        prepared,
-                        completed: completed,
-                        shareActivityIdentifier: activityIdentifier,
-                        failureDescription: failure
-                    )
-                }
-            }
-            .sheet(item: $gaussianRequest) { request in
-                GaussianExplorationSheet(request: request) {
-                    isReflectionSelected()
-                        && appStore.session.id == request.sessionID
-                        && selectedAsset?.id == request.assetID
-                        && selectedMediaURL == request.mediaURL
-                        && playback.matchesPausedFrame(url: request.mediaURL, time: request.time)
-                }
-                .id(request.id)
-                .environmentObject(appStore)
-                .presentationCompactAdaptation(.none)
-            }
-            .onDisappear {
-                gaussianLaunchID = nil
-                // A covering sheet must not invalidate its own frozen player identity.
-                if !isReflectionSelected() {
-                    gaussianRequest = nil
-                    playback.stop()
-                } else if gaussianRequest == nil { playback.stop() }
-            }
+            .task(id: researchRequest) { refreshResearchSummary() }
+            .onDisappear(perform: leave)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button("Fertig") {
-                        annotationFocus = nil
-                    }
+                    Button("Fertig") { annotationFocus = nil }
                 }
             }
         }
+        .onChange(of: appStore.session.id, initial: true) { _, _ in
+            interface.adopt(appStore.session)
+            typedStart = nil
+            typedEnd = nil
+            composerNotice = nil
+        }
+        // The lock removes this view; the place in the video is remembered before that.
+        .onChange(of: scenePhase) { _, _ in rememberPosition() }
+        .onChange(of: appStore.mediaImport) { old, new in
+            if let old, new == nil { importEnded(old) }
+        }
+        .fileImporter(
+            isPresented: $isImportingMedia,
+            allowedContentTypes: [.mpeg4Movie],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case let .success(urls):
+                if let url = urls.first { appStore.startMediaImport(from: url) }
+            case let .failure(error):
+                appStore.lastStoreError = "Video konnte nicht ausgewählt werden: \(error.localizedDescription)"
+            }
+        }
+        // Outside the navigation stack, so that it also opens from the sharing page.
+        .sheet(item: preparedExport, onDismiss: recordDismissedExport) { prepared in
+            SystemShareSheet(items: [prepared.packageURL]) { completed, activityIdentifier, failure in
+                recordActivityExportOutcome(
+                    prepared,
+                    completed: completed,
+                    shareActivityIdentifier: activityIdentifier,
+                    failureDescription: failure
+                )
+            }
+        }
+        .sheet(item: $gaussianRequest) { request in
+            GaussianExplorationSheet(request: request) {
+                isReflectionSelected()
+                    && appStore.session.id == request.sessionID
+                    && selectedAsset?.id == request.assetID
+                    && selectedMediaURL == request.mediaURL
+                    && playback.matchesPausedFrame(url: request.mediaURL, time: request.time)
+            }
+            .id(request.id)
+            .environmentObject(appStore)
+            .presentationCompactAdaptation(.none)
+        }
+        .onChange(of: appStore.preparedExport, initial: true) { _, prepared in
+            if let prepared, exportOutcomeCoordinator?.exportID != prepared.id {
+                exportOutcomeCoordinator = ExportOutcomeCoordinator(exportID: prepared.id)
+            }
+        }
+    }
+
+    private var researchRequest: [String] {
+        let session = appStore.session
+        return [session.id.uuidString, session.operatingMode.rawValue, "\(session.codingSnapshots.count)"]
     }
 
     var pageGutter: CGFloat {
         sizeClass == .regular ? Space.gutterRegular : Space.gutterCompact
     }
 
-    private var sessionTitle: String {
-        let title = appStore.session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "Neue Sitzung" : title
-    }
+    // MARK: Layout
 
-    private func reflectionStatusHeader(index: ReflectionAnnotationIndex) -> some View {
-        DocumentHeader(
-            eyebrow: "Notizen · \(sessionTitle)",
-            title: hasFinalizedSelectedRecording ? "Aufnahme lokal gesichert" : "Video reflektieren"
-        ) {
-            if reflectionIsComplete(index: index) {
-                StatusMark("Vollständig", kind: .secured)
-            } else {
-                StatusMark("Entwurf · \(index.linkedPromptCount) / 4 Fragen belegt", kind: .open)
-            }
-        }
-    }
-
-    private var hasFinalizedSelectedRecording: Bool {
-        guard let asset = selectedAsset, asset.role == .ownRecorded else { return false }
-        return appStore.session.takeManifests.contains {
-            $0.mediaAssetID == asset.id && $0.effectiveLifecycleState == .finalized
-        }
-    }
-
-    private var reflectionContextLine: some View {
-        ViewThatFits(in: .horizontal) {
-            Text("Nur lokal · \(operatingModeTitle) · \(activeGrantCount) Freigaben aktiv")
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text("Nur lokal")
-                Text(operatingModeTitle)
-                Text("\(activeGrantCount) Freigaben aktiv")
-            }
-        }
-        .font(Typeface.labelSmall)
-        .tracking(0.3)
-        .foregroundStyle(Ink.tertiary)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Sitzung lokal. \(appStore.session.operatingMode == .evidenceSafe ? "Evidence-safe" : "Experimenteller") Modus. \(activeGrantCount) Freigaben aktiv.")
-    }
-
-    private var operatingModeTitle: String {
-        appStore.session.operatingMode == .evidenceSafe ? "Evidence-safe" : "Experimentell"
-    }
-
-    private var reflectionContextDetails: some View {
-        DisclosureGroup("Details zur lokalen Sitzung") {
-            Text("Nur lokal, kein Cloud-Abgleich. Schema v\(appStore.session.schemaVersion) · \(BuildIdentity.current.displayVersion)")
-                .font(Typeface.valueSmall)
-                .foregroundStyle(Ink.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, Space.l)
-        }
-        .disclosureGroupStyle(InkDisclosureStyle())
-        .accessibilityIdentifier("reflect.sessionDetails")
-    }
-
-    private func reflectionSupportingSections(index: ReflectionAnnotationIndex) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Rule(strong: true)
-            DisclosureGroup("Reflexionsstruktur") {
-                lafColumn(index: index)
-                    .padding(.bottom, Space.l)
-            }
-            .disclosureGroupStyle(InkDisclosureStyle())
-
-            Rule()
-            DisclosureGroup("Fortschritt und Entwurf") {
-                reflectProgress(index: index)
-                    .padding(.bottom, Space.l)
-            }
-            .disclosureGroupStyle(InkDisclosureStyle())
-
-            Rule()
-            reflectionContextDetails
-
-            if appStore.session.operatingMode == .experimentalResearch,
-               appStore.session.hasUsableExperimentalProtocol,
-               appStore.session.latestCodingSnapshot != nil {
-                Rule()
-                DisclosureGroup("Experimentelle Hilfen · nicht validiert") {
-                    experimentalHypotheses
-                        .padding(.bottom, Space.l)
+    private var reflection: some View {
+        GeometryReader { proxy in
+            ScrollViewReader { scroll in
+                Group {
+                    if selectedAsset == nil {
+                        withoutVideo
+                    } else {
+                        // The keyboard must not swap the arrangement under the field that is being typed in.
+                        let window = CGSize(width: proxy.size.width, height: max(proxy.size.height, fullHeight))
+                        switch ReflectionLayout(size: window, isAccessibilitySize: isAccessibilitySize) {
+                        case .columns: columns(in: proxy.size)
+                        case .stacked: stacked(in: proxy.size)
+                        }
+                    }
                 }
-                .disclosureGroupStyle(InkDisclosureStyle())
+                .onChange(of: selectedNoteID) { _, id in
+                    guard let id else { return }
+                    withAnimation(reduceMotion ? nil : .default) { scroll.scrollTo(id) }
+                }
             }
-            Rule()
         }
+        .background {
+            GeometryReader { window in
+                Color.clear.onChange(of: window.size.height, initial: true) { _, height in fullHeight = height }
+            }
+            .ignoresSafeArea(.keyboard)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { undoBar }
+        .confirmationDialog(
+            "Zu einem anderen Video wechseln?",
+            isPresented: Binding(get: { assetPendingSwitch != nil }, set: { if !$0 { assetPendingSwitch = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Video wechseln") {
+                if let assetPendingSwitch { showVideo(assetPendingSwitch) }
+            }
+        } message: {
+            Text("Ein angefangener Text ist noch nicht als Notiz gesichert. Nach dem Wechsel wird er mit dem neuen Video verknüpft.")
+        }
+    }
+
+    private func columns(in size: CGSize) -> some View {
+        let notesWidth = min(400, max(270, size.width * 0.33))
+        let videoWidth = size.width - notesWidth - 2 * pageGutter - Space.xxl
+        return HStack(alignment: .top, spacing: Space.xxl) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    pageHeader
+                    notices
+                    // Leaves room for transport and timeline below it.
+                    stage(height: max(min(180, size.height * 0.6), size.height - 372))
+                    timelineControls(setPointsInTransport: videoWidth >= 540)
+                    supportingSections.padding(.top, Space.l)
+                }
+                .padding(.vertical, Space.xl)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.xl) {
+                    composer
+                    noteList
+                }
+                .padding(.vertical, Space.xl)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .frame(width: notesWidth)
+            .accessibilityIdentifier("reflect.scroll")
+        }
+        .padding(.horizontal, pageGutter)
+        .frame(maxWidth: Space.pageMaximum)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func stacked(in size: CGSize) -> some View {
+        // While someone types on a phone, the video docks small above the text.
+        let isDocked = annotationFocus != nil && sizeClass != .regular
+        let isRegular = sizeClass == .regular && !isAccessibilitySize
+        return VStack(spacing: 0) {
+            if hasPlayableSelectedMedia {
+                if !isDocked && !isAccessibilitySize {
+                    pageHeader
+                        .padding(.horizontal, pageGutter)
+                        .padding(.vertical, Space.s)
+                }
+                pinnedStage(in: size, isDocked: isDocked)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    if isAccessibilitySize || !hasPlayableSelectedMedia { pageHeader }
+                    notices
+                    if !hasPlayableSelectedMedia { stage(height: 0) }
+                    timelineControls(setPointsInTransport: isRegular)
+                    if isRegular {
+                        HStack(alignment: .top, spacing: Space.xxl) {
+                            composer.frame(maxWidth: .infinity, alignment: .leading)
+                            noteList.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.top, Space.s)
+                    } else {
+                        composer
+                        noteList
+                    }
+                    supportingSections
+                }
+                .padding(.horizontal, pageGutter)
+                .padding(.top, Space.m)
+                .padding(.bottom, Space.xxl)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("reflect.scroll")
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isDocked)
+    }
+
+    private func pinnedStage(in size: CGSize, isDocked: Bool) -> some View {
+        let height = isDocked ? min(110, max(64, size.height * 0.26)) : min(size.width * 9 / 16, size.height * 0.4)
+        return HStack(spacing: Space.l) {
+            stage(height: height)
+                .frame(width: isDocked ? height * 16 / 9 : nil)
+            if isDocked {
+                ReflectionDock(playback: playback, durationMilliseconds: selectedAsset?.durationMilliseconds)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { if isDocked { Rule() } }
+    }
+}
+
+/// Playback beside the small video while someone types.
+private struct ReflectionDock: View {
+    let playback: ReflectionPlaybackModel
+    let durationMilliseconds: Int64?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(reflectionTimecode(playback.positionMilliseconds))
+                .font(Typeface.timecodeInline)
+                .foregroundStyle(Ink.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityLabel("Wiedergabeposition \(reflectionTimecode(playback.positionMilliseconds))")
+            HStack(spacing: Space.s) {
+                button("5 Sekunden zurück", "gobackward.5") { playback.skip(by: -ReflectionTransport.step, durationMilliseconds: durationMilliseconds) }
+                button(playback.isPlaying ? "Wiedergabe anhalten" : "Wiedergabe starten", playback.isPlaying ? "pause.fill" : "play.fill") {
+                    playback.togglePlayback(durationMilliseconds: durationMilliseconds)
+                }
+            }
+        }
+        .padding(.trailing, Space.gutterCompact)
+    }
+
+    private func button(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .foregroundStyle(Ink.human)
+                .frame(width: Space.target, height: Space.target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -325,7 +362,7 @@ struct ReflectView: View {
     ReflectView().environmentObject(AppStore())
 }
 
-#Preview("Reflexion · Große Schrift") {
+#Preview("Reflexion, große Schrift") {
     ReflectView()
         .environmentObject(AppStore())
         .environment(\.dynamicTypeSize, .accessibility3)

@@ -63,6 +63,8 @@ bash scripts/verify_release.sh
 
 ## Pull requests
 
+> Written before the repository was archived. It still helps in a fork.
+
 A pull request should:
 
 - explain the user-visible and evidence-scope impact

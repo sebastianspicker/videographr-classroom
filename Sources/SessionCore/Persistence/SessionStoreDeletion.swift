@@ -19,17 +19,20 @@ extension SessionStore {
 
     /// Deletes a session and its validated in-store recording. Missing files are a no-op.
     /// Unsafe paths and symbolic links are rejected before metadata or external files are touched.
-    public func deleteSessionAndMedia(id: UUID) throws {
+    /// Returns how many media files of the deleted session could not be removed yet; startup
+    /// reconciliation retries them at the next launch.
+    @discardableResult
+    public func deleteSessionAndMedia(id: UUID) throws -> Int {
         try queue.sync {
             try deleteSessionAndMediaLocked(id: id)
         }
     }
 
-    private func deleteSessionAndMediaLocked(id: UUID) throws {
+    private func deleteSessionAndMediaLocked(id: UUID) throws -> Int {
         try validateStoreDirectories()
         guard let context = try deletionContext(for: id) else {
             try validateStoreDirectories()
-            return
+            return 0
         }
         let quarantined = try quarantineMedia(for: context)
         do {
@@ -38,11 +41,11 @@ extension SessionStore {
             try rollbackDeletion(context, quarantined: quarantined)
             throw error
         }
-        discardQuarantinedMedia(quarantined)
-        discardInterruptedTakes(of: context.session)
+        let remaining = discardQuarantinedMedia(quarantined) + discardInterruptedTakes(of: context.session)
         observationIDsBySession[id] = nil
         codingSnapshotIDsBySession[id] = nil
         try validateStoreDirectories()
+        return remaining
     }
 
     private func deletionContext(for id: UUID) throws -> SessionDeletionContext? {
@@ -212,8 +215,18 @@ extension SessionStore {
         guard try Data(contentsOf: url) == data else { throw SessionStoreError.sessionMetadataRollbackFailed }
     }
 
-    private func discardQuarantinedMedia(_ media: [QuarantinedMedia]) {
-        for item in media { try? FileManager.default.removeItem(at: item.quarantine) }
+    private func discardQuarantinedMedia(_ media: [QuarantinedMedia]) -> Int {
+        media.filter { !removeDeletedMedia(at: $0.quarantine) }.count
+    }
+
+    private func removeDeletedMedia(at url: URL) -> Bool {
+        do {
+            try persistenceFaultHook?(.beforeDeletedMediaRemoval)
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Prepares and returns the protected, backup-excluded default recording destination.
@@ -295,10 +308,9 @@ extension SessionStore {
             for: stagedRecordingFileName(sessionID: sessionID, transactionID: transactionID)
         )
         if try isSymbolicLink(url) { throw SessionStoreError.recordingFileIsSymbolicLink }
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        guard try fileType(at: url) == .typeRegular else {
-            throw SessionStoreError.recordingArtifactIsNotRegularFile
-        }
+        // Startup closes takes without staged media, so an unreadable attribute must not count.
+        guard let type = try fileType(at: url) else { return nil }
+        guard type == .typeRegular else { throw SessionStoreError.recordingArtifactIsNotRegularFile }
         return url
     }
 
@@ -371,14 +383,19 @@ extension SessionStore {
 
     /// Interrupted takes are not session media yet; remove them once the session is gone.
     /// Startup reconciliation removes any staging whose session metadata is missing, so a
-    /// failure here leaves no consented media behind past the next launch.
-    private func discardInterruptedTakes(of session: CaptureSession) {
-        for manifest in session.takeManifests {
-            guard let url = try? interruptedTakeURLLocked(sessionID: session.id, transactionID: manifest.id) else {
-                continue
+    /// failure here leaves no consented media behind past the next launch. Returns the number of
+    /// takes whose media remains or could not be checked.
+    private func discardInterruptedTakes(of session: CaptureSession) -> Int {
+        session.takeManifests.filter { manifest in
+            do {
+                guard let url = try interruptedTakeURLLocked(sessionID: session.id, transactionID: manifest.id) else {
+                    return false
+                }
+                return !removeDeletedMedia(at: url)
+            } catch {
+                return true
             }
-            try? FileManager.default.removeItem(at: url)
-        }
+        }.count
     }
 
 }

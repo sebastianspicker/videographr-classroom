@@ -26,13 +26,21 @@ public struct MotionMetrics: Equatable, Sendable {
 public struct MotionStabilityTracker: Sendable {
     public var stableMaxDegreesPerSecond: Double
     public var smoothingAlpha: Double
+    /// Once unstable, the smoothed speed has to fall below this to count as stable again.
+    public var stableAgainDegreesPerSecond: Double
 
+    private var isStable = true
     private var previous: OrientationSample?
     private var previousTime: Date?
     private var smoothed: Double = 0
 
-    public init(stableMaxDegreesPerSecond: Double = 12, smoothingAlpha: Double = 0.35) {
+    public init(
+        stableMaxDegreesPerSecond: Double = 12,
+        smoothingAlpha: Double = 0.35,
+        stableAgainDegreesPerSecond: Double = 8
+    ) {
         self.stableMaxDegreesPerSecond = stableMaxDegreesPerSecond
+        self.stableAgainDegreesPerSecond = stableAgainDegreesPerSecond
         self.smoothingAlpha = smoothingAlpha
     }
 
@@ -40,11 +48,13 @@ public struct MotionStabilityTracker: Sendable {
         previous = nil
         previousTime = nil
         smoothed = 0
+        isStable = true
     }
 
     public mutating func update(
         orientation: OrientationSample,
-        at time: Date = Date()
+        at time: Date = Date(),
+        gyroDegreesPerSecond: Double = 0
     ) -> MotionMetrics {
         defer {
             previous = orientation
@@ -57,33 +67,26 @@ public struct MotionStabilityTracker: Sendable {
         guard dt > 0.001, dt < 2.0 else {
             return MotionMetrics(
                 angularSpeedDegreesPerSecond: smoothed,
-                isStable: smoothed <= stableMaxDegreesPerSecond,
+                isStable: isStable,
                 smoothedAngularSpeed: smoothed
             )
         }
         let dPitch = abs(orientation.pitchDegrees - prev.pitchDegrees)
         let dRoll = angleDifference(orientation.rollDegrees, prev.rollDegrees)
         let dYaw = angleDifference(orientation.yawDegrees, prev.yawDegrees)
-        let speed = (dPitch + dRoll + dYaw) / dt
+        // Gravity carries no yaw, so a pan shows up only in the gyro rate.
+        let speed = max((dPitch + dRoll + dYaw) / dt, gyroDegreesPerSecond)
         smoothed = smoothingAlpha * speed + (1 - smoothingAlpha) * smoothed
+        if smoothed > stableMaxDegreesPerSecond {
+            isStable = false
+        } else if smoothed < min(stableAgainDegreesPerSecond, stableMaxDegreesPerSecond) {
+            isStable = true
+        }
         return MotionMetrics(
             angularSpeedDegreesPerSecond: speed,
-            isStable: smoothed <= stableMaxDegreesPerSecond,
+            isStable: isStable,
             smoothedAngularSpeed: smoothed
         )
-    }
-
-    /// Stateless helper for tests: two samples and Δt.
-    public static func angularSpeed(
-        from a: OrientationSample,
-        to b: OrientationSample,
-        deltaSeconds: Double
-    ) -> Double {
-        guard deltaSeconds > 0 else { return 0 }
-        let d = abs(b.pitchDegrees - a.pitchDegrees)
-            + angleDifference(b.rollDegrees, a.rollDegrees)
-            + angleDifference(b.yawDegrees, a.yawDegrees)
-        return d / deltaSeconds
     }
 }
 

@@ -12,8 +12,8 @@ extension GuidanceEngine {
                 id: "roll-critical",
                 category: .orientation,
                 severity: .critical,
-                message: "Gerät stark verkippt (Roll \(Int(orientation.rollDegrees))°). Tafel und Blickrichtungen sind bei schiefem Horizont schwerer zu erkennen.",
-                actionHint: "Stativ-Kugelkopf lösen → Wasserwaage/Displaykante parallel zum Fußboden → festziehen. Nicht aus der Hand halten."
+                message: "Die Kamera steht stark schräg (\(Int(roll))° seitlich).",
+                actionHint: "Stativkopf lösen und die Bildkante parallel zum Boden ausrichten."
             ))]
         }
         guard roll > config.rollWarningDegrees else { return [] }
@@ -21,8 +21,8 @@ extension GuidanceEngine {
             id: "roll-warning",
             category: .orientation,
             severity: .warning,
-            message: "Leichte Schräglage (Roll \(Int(orientation.rollDegrees))°). Für Videostudien soll die Bildkante dem Raumhorizont folgen.",
-            actionHint: "Seitliche Neigung am Stativ um ca. \(Int(roll))° ausgleichen, bis der Fußboden horizontal wirkt."
+            message: "Die Kamera steht leicht schräg (\(Int(roll))° seitlich).",
+            actionHint: "Kamera um etwa \(Int(roll))° gerade ausrichten."
         ))]
     }
 
@@ -32,8 +32,8 @@ extension GuidanceEngine {
                 id: "pitch-up-critical",
                 category: .orientation,
                 severity: .critical,
-                message: "Kamera zu steil nach oben (Pitch \(Int(orientation.pitchDegrees))°). Zu viel Decke, Lehr-Lern-Geschehen rutscht aus dem Bild.",
-                actionHint: "Stativhöhe beibehalten oder senken; Neigungswinkel nach unten, bis Tafel und vordere SuS-Reihen die Bildmitte füllen."
+                message: "Die Kamera ist zu steil nach oben geneigt (\(Int(orientation.pitchDegrees))°).",
+                actionHint: "Kamera nach unten neigen, bis Tafel und Lernende in der Bildmitte liegen."
             ))]
         }
         guard orientation.pitchDegrees > config.pitchUpWarningDegrees else { return [] }
@@ -41,8 +41,8 @@ extension GuidanceEngine {
             id: "pitch-up-warning",
             category: .orientation,
             severity: .warning,
-            message: "Kamera leicht zu hoch geneigt (Pitch \(Int(orientation.pitchDegrees))°).",
-            actionHint: "Etwas nach unten neigen (ca. 5–10°), damit weniger Decke und mehr Interaktionsraum sichtbar wird."
+            message: "Die Kamera ist leicht nach oben geneigt (\(Int(orientation.pitchDegrees))°).",
+            actionHint: "Kamera etwas nach unten neigen."
         ))]
     }
 
@@ -52,8 +52,8 @@ extension GuidanceEngine {
                 id: "pitch-down-critical",
                 category: .orientation,
                 severity: .critical,
-                message: "Kamera zu steil nach unten (Pitch \(Int(orientation.pitchDegrees))°). Zu viel Boden/Bankreihen - Gesichter und Tafel unterrepräsentiert.",
-                actionHint: "Stativ um 10–20 cm anheben und leicht nach oben neigen, bis die Schreibfläche und die vordere Interaktionszone im oberen Drittel des Bildes liegen."
+                message: "Die Kamera ist zu steil nach unten geneigt (\(Int(-orientation.pitchDegrees))°).",
+                actionHint: "Kamera nach oben neigen, bis das Geschehen im Bild liegt."
             ))]
         }
         guard orientation.pitchDegrees < config.pitchDownWarningDegrees else { return [] }
@@ -61,64 +61,86 @@ extension GuidanceEngine {
             id: "pitch-down-warning",
             category: .orientation,
             severity: .warning,
-            message: "Kamera etwas zu tief geneigt (Pitch \(Int(orientation.pitchDegrees))°).",
-            actionHint: "Gerät leicht anheben oder minimal nach oben kippen - weniger Boden, mehr SuS/Lehrperson."
+            message: "Die Kamera ist etwas nach unten geneigt (\(Int(-orientation.pitchDegrees))°).",
+            actionHint: "Kamera etwas nach oben neigen."
         ))]
     }
 
-    func ceilingAndFloorTips(_ orientation: OrientationSample, frame: FrameMetrics) -> [GuidanceTip] {
-        ceilingTips(frame) + floorTips(frame)
+    /// A located board says more about the framing than the camera pitch or a bright top fifth. Where
+    /// they would ask for opposite tilts, only the board counts, and distance or height is the way out.
+    func withoutOppositeTilts(_ tips: [GuidanceTip]) -> [GuidanceTip] {
+        let ids = Set(tips.map(\.id))
+        let conflict: (board: String, pitch: String, band: String, action: String)
+        if ids.contains("board-too-high") {
+            conflict = ("board-too-high", "pitch-up", "ceiling", "Weiter zurückgehen oder das Stativ höher stellen.")
+        } else if ids.contains("board-too-low") {
+            conflict = ("board-too-low", "pitch-down", "floor", "Weiter zurückgehen oder das Stativ tiefer stellen.")
+        } else {
+            return tips
+        }
+        let isTilted = ids.contains { $0.hasPrefix(conflict.pitch) }
+        return tips.filter { !$0.id.hasPrefix(conflict.band) }.map { tip in
+            guard isTilted, tip.id == conflict.board || tip.id == conflict.pitch + "-warning" else { return tip }
+            return GuidanceTip((
+                id: tip.id, category: tip.category, severity: tip.severity, message: tip.message, actionHint: conflict.action
+            ))
+        }
     }
 
-    private func ceilingTips(_ frame: FrameMetrics) -> [GuidanceTip] {
+    /// The top and bottom signals are luminance shares of a fifth of the image; they cannot tell a ceiling
+    /// from a white wall or a floor from dark clothing, so only a matching camera pitch makes them a warning.
+    func ceilingAndFloorTips(_ orientation: OrientationSample?, frame: FrameMetrics) -> [GuidanceTip] {
+        let pitch = orientation?.pitchDegrees
+        return ceilingTips(frame, pitch: pitch) + floorTips(frame, pitch: pitch)
+    }
+
+    private func ceilingTips(_ frame: FrameMetrics, pitch: Double?) -> [GuidanceTip] {
         let ceiling = frame.ceilingFraction
+        let pitchedUp = pitch.map { $0 > config.ceilingCorroborationPitchDegrees } ?? false
         if ceiling > config.ceilingCriticalFraction {
             return [GuidanceTip((
                 id: "ceiling-critical",
                 category: .ceiling,
-                severity: .critical,
-                message: "Zu viel Decke (ca. \(percentText(ceiling))). Unterrichtsvideographie braucht den Interaktionsraum, nicht die Raumhöhe.",
-                actionHint: "1) Neigung nach unten. 2) Optional Stativ 10 cm senken. Ziel: Decke nur noch schmaler Streifen am oberen Rand."
+                severity: pitchedUp ? .warning : .info,
+                message: "Oberes Bildfünftel überwiegend sehr hell (Decke, Fenster oder helle Wand).",
+                actionHint: pitchedUp
+                    ? "Kamera etwas nach unten neigen."
+                    : "Falls das die Decke ist, die Kamera etwas nach unten neigen."
             ))]
         }
         if ceiling > config.ceilingWarningFraction {
             return [GuidanceTip((
                 id: "ceiling-warning",
                 category: .ceiling,
-                severity: .warning,
-                message: "Auffällig viel Deckenanteil (ca. \(percentText(ceiling))).",
-                actionHint: "Leicht nach unten neigen und Bildausschnitt auf Tafel + vordere Sitzreihen legen."
+                severity: .info,
+                message: "Oberes Bildfünftel teilweise sehr hell (Decke, Fenster oder helle Wand).",
+                actionHint: "Falls das die Decke ist, die Kamera etwas nach unten neigen."
             ))]
         }
-        guard frame.topBandLuminance > 0.85 else { return [] }
-        guard frame.averageLuminance < 0.55 else { return [] }
-        return [GuidanceTip((
-            id: "ceiling-lights",
-            category: .ceiling,
-            severity: .info,
-            message: "Helle Deckenleuchten am oberen Rand können die Belichtung stehlen.",
-            actionHint: "Minimal nach unten kippen oder Belichtungsmessung auf die Tafel legen (nicht auf die Leuchten)."
-        ))]
+        return []
     }
 
-    private func floorTips(_ frame: FrameMetrics) -> [GuidanceTip] {
+    private func floorTips(_ frame: FrameMetrics, pitch: Double?) -> [GuidanceTip] {
         let floor = frame.floorFraction
+        let pitchedDown = pitch.map { $0 < config.floorCorroborationPitchDegrees } ?? false
         if floor > config.floorCriticalFraction {
             return [GuidanceTip((
                 id: "floor-critical",
                 category: .composition,
-                severity: .critical,
-                message: "Zu viel Boden/Bänke im Bild (ca. \(percentText(floor))). Mimik und Tafelarbeit erscheinen klein im Bild.",
-                actionHint: "Stativ anheben und leicht nach oben neigen; näher an die vordere Interaktionszone heranrücken (ohne SuS-Gesichter unnötig nah)."
+                severity: pitchedDown ? .warning : .info,
+                message: "Unteres Bildfünftel überwiegend dunkel (Boden, Tische oder dunkle Kleidung).",
+                actionHint: pitchedDown
+                    ? "Kamera etwas nach oben neigen."
+                    : "Falls das Boden oder Tische sind, die Kamera etwas nach oben neigen."
             ))]
         }
         guard floor > config.floorWarningFraction else { return [] }
         return [GuidanceTip((
             id: "floor-warning",
             category: .composition,
-            severity: .warning,
-            message: "Bodenanteil hoch (ca. \(percentText(floor))).",
-            actionHint: "Gerät etwas höher setzen oder 5–8° nach oben neigen."
+            severity: .info,
+            message: "Unteres Bildfünftel teilweise dunkel (Boden, Tische oder dunkle Kleidung).",
+            actionHint: "Falls das Boden oder Tische sind, die Kamera etwas nach oben neigen."
         ))]
     }
 }

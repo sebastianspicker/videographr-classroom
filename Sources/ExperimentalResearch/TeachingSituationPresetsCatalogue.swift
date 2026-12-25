@@ -27,7 +27,6 @@ public enum TeachingSituationCatalogue {
             values.titleDE = "Lehrperson–SuS-Dialog"
             values.summaryDE = "Dialog / IRE-Muster: wenige Akteure lesbar, Interaktionszone zentriert; Tafel als optionaler Kontext."
             values.expectedScenes = [.dialoguePair, .boardCentricFrontal]
-            values.acceptableScenes = [.actorsWithoutBoard]
             values.requiresBoard = false
             values.minPeople = 2
             values.prefersMultiPerson = false
@@ -65,7 +64,7 @@ public enum TeachingSituationCatalogue {
             values.titleDE = "Partnerarbeit"
             values.summaryDE = "Zwei Akteure in enger Interaktion (Tisch/Paar); Tafel optional im Hintergrund."
             values.expectedScenes = [.dialoguePair]
-            values.acceptableScenes = [.multiPersonGroup, .actorsWithoutBoard]
+            values.acceptableScenes = [.multiPersonGroup]
             values.requiresBoard = false
             values.minPeople = 2
             values.prefersMultiPerson = false
@@ -103,7 +102,7 @@ public enum TeachingSituationCatalogue {
             values.titleDE = "Experiment / Praktikum"
             values.summaryDE = "Verteilte Akteure und Handlungsraum; Tafel sekundär. Typisch für IPN-Experimentierphasen und Hands-on."
             values.expectedScenes = [.experimentSpread, .multiPersonGroup]
-            values.acceptableScenes = [.actorsWithoutBoard, .wholeRoomOverview]
+            values.acceptableScenes = [.wholeRoomOverview]
             values.requiresBoard = false
             values.minPeople = 2
             values.prefersMultiPerson = true
@@ -159,7 +158,7 @@ public enum TeachingSituationCatalogue {
             values.id = .individualSeatwork
             values.titleDE = "Individuelle Stillarbeit"
             values.summaryDE = "Verstreute Einzelarbeit: mehrere Akteure ohne enge Cluster; Tafel sekundär. TIMSS seatwork individual."
-            values.expectedScenes = [.individualSeatwork, .actorsWithoutBoard]
+            values.expectedScenes = [.individualSeatwork]
             values.acceptableScenes = [.multiPersonGroup, .wholeRoomOverview]
             values.requiresBoard = false
             values.minPeople = 2
@@ -197,7 +196,7 @@ public enum TeachingSituationCatalogue {
             values.id = .transitionOrganization
             values.titleDE = "Übergang / Organisation"
             values.summaryDE = "Übergangs- und Organisationsphasen: Raumübersicht, viele Akteure, Managementereignisse (TIMSS transition)."
-            values.expectedScenes = [.transitionMoment, .wholeRoomOverview]
+            values.expectedScenes = [.wholeRoomOverview]
             values.acceptableScenes = [.multiPersonGroup, .experimentSpread]
             values.requiresBoard = false
             values.minPeople = 3
@@ -217,7 +216,7 @@ public enum TeachingSituationCatalogue {
             values.titleDE = "Formatives Feedback / Diagnose"
             values.summaryDE = "Diagnose- und Feedback-Dialog: 2–3 lesbare Akteure, moderate Tafel; IPN Lernunterstützung und Fehlerkultur-Proxy."
             values.expectedScenes = [.dialoguePair, .boardCentricFrontal]
-            values.acceptableScenes = [.studentAtBoard, .actorsWithoutBoard]
+            values.acceptableScenes = [.studentAtBoard]
             values.requiresBoard = false
             values.minPeople = 2
             values.prefersMultiPerson = false
@@ -233,14 +232,7 @@ public enum TeachingSituationCatalogue {
         }
     ]
 
-    public static var count: Int { all.count }
-
     public static func preset(for id: TeachingSituationID) -> TeachingSituationPreset {
         all.first { $0.id == id } ?? all[0]
-    }
-
-    public static func preset(forRawValue raw: String) -> TeachingSituationPreset? {
-        guard let id = TeachingSituationID(rawValue: raw) else { return nil }
-        return preset(for: id)
     }
 }

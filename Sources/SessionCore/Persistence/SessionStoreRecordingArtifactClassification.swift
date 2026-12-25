@@ -45,7 +45,18 @@ extension SessionStore {
             $0.transaction.staging.lastPathComponent == url.lastPathComponent
         }) { return }
         if try preserveInterruptedTake(url, identity: identity, state: &state) { return }
-        try removeStagedRecording(url, state: &state)
+        let isImportLeftover = try isInterruptedImportStaging(identity, state: state)
+        try removeStagedRecording(url, isImportLeftover: isImportLeftover, state: &state)
+    }
+
+    /// Only changes how a removal is reported. A recording has its manifest stored before the camera
+    /// writes, so staging of a session with a cut-off import and without that manifest is the import.
+    private func isInterruptedImportStaging(
+        _ identity: (sessionID: UUID, transactionID: UUID), state: RecordingArtifactReconciliationState
+    ) throws -> Bool {
+        guard state.interruptedImportSessionIDs.contains(identity.sessionID) else { return false }
+        let session = try loadSessionMetadata(id: identity.sessionID)
+        return session?.takeManifests.contains { $0.id == identity.transactionID } != true
     }
 
     /// At startup no capture is in flight, so a staged take whose session still holds the
@@ -60,7 +71,7 @@ extension SessionStore {
         let fileName = url.lastPathComponent
         guard try fileType(at: url) == .typeRegular else { return false }
         let metadataURL = fileURL(for: identity.sessionID)
-        if try !isSymbolicLink(metadataURL), !FileManager.default.fileExists(atPath: metadataURL.path) {
+        if try !isSymbolicLink(metadataURL), try fileType(at: metadataURL) == nil {
             return false
         }
         guard let metadata = try reconciliationMetadata(
@@ -161,18 +172,15 @@ extension SessionStore {
         }
     }
 
+    /// Without media and with failed takes only, the file is a refused recording whose removal was cut off.
     func failedManifestOnlyRecovery(
         for session: CaptureSession, fileName: String
     ) -> CanonicalRecordingRecovery {
         guard session.mediaAssets.isEmpty,
-              session.takeManifests.count == 1,
-              let manifest = session.takeManifests.first,
-              manifest.sessionID == session.id,
-              manifest.effectiveLifecycleState == .failed
+              let latest = session.takeManifests.last,
+              session.takeManifests.allSatisfy({ $0.sessionID == session.id && $0.effectiveLifecycleState == .failed })
         else { return .ambiguous }
-        return .rollback(rollingBackCanonicalRecording(
-            session, fileName: fileName, assetID: manifest.mediaAssetID
-        ))
+        return .rollback(rollingBackCanonicalRecording(session, fileName: fileName, assetID: latest.mediaAssetID))
     }
 
     func markingFinalizationPending(_ session: CaptureSession, manifestID: UUID) -> CaptureSession {

@@ -14,69 +14,54 @@ final class VisionClassroomAnalyzer {
         var wasRefreshed: Bool
     }
 
-    private var lastRun: CFTimeInterval = 0
-    private var minInterval: CFTimeInterval = 0.55
-    /// A callback normally refreshes well before this bound; exceeding it makes cached CV
-    /// explicitly unavailable instead of presenting an old observation as current.
-    private let maximumCachedAge: CFTimeInterval = 1.0
+    var schedule = VisionSchedule()
     private var lastCompletedRun: CFTimeInterval?
     private var lastFeatures = CVFeatures.empty
     private var smoother = CVObservationSmoother(alpha: 0.35)
     private let requests = VisionRequests()
-    var teachingSituation: TeachingSituationID = .frontalBoardInstruction
-
-    func configure(for situation: TeachingSituationID) {
-        teachingSituation = situation
-        minInterval = visionCadence(for: TeachingSituationCatalogue.preset(for: situation))
-    }
 
     func analyze(pixelBuffer: CVPixelBuffer) -> Analysis {
         let now = CACurrentMediaTime()
-        guard shouldAnalyze(at: now) else {
-            let withinBound = lastCompletedRun.map { now - $0 <= maximumCachedAge } ?? false
+        let load = VisionSchedule.load(for: ProcessInfo.processInfo.thermalState)
+        // An overheated device gets a pause; the structure signals then read as unavailable.
+        guard load != .paused else { return Analysis(features: .empty, wasRefreshed: false) }
+        guard schedule.isDue(at: now, lastEnd: lastCompletedRun) else {
+            let withinBound = lastCompletedRun.map { now - $0 <= schedule.maximumCachedAge } ?? false
             return Analysis(features: withinBound ? lastFeatures : .empty, wasRefreshed: false)
         }
+        defer { lastCompletedRun = CACurrentMediaTime() }
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
-        guard let coverage = performRequests(requests, with: handler) else {
-            let failed = failedFeatures()
-            lastCompletedRun = now
-            return Analysis(features: failed, wasRefreshed: true)
+        guard let coverage = performRequests(requests, load: load, with: handler) else {
+            return Analysis(features: failedFeatures(), wasRefreshed: true)
         }
 
-        let board = BoardObservation(requests: requests, coverage: coverage)
+        let board = BoardObservation(
+            requests: requests,
+            coverage: coverage,
+            frameAspect: Double(CVPixelBufferGetWidth(pixelBuffer)) / Double(max(1, CVPixelBufferGetHeight(pixelBuffer)))
+        )
         let people = PeopleObservation(requests: requests, requestCoverage: coverage)
         let layout = people.layout()
         let saliency = coverage.includesSaliencyAndPose ? requests.saliency.results?.first : nil
         let raw = makeFeatures(board: board, people: people, layout: layout, saliency: saliency)
         let features = smoother.push(raw)
         lastFeatures = features
-        lastCompletedRun = now
         return Analysis(features: features, wasRefreshed: true)
     }
 
     func resetTemporalState() {
         smoother = CVObservationSmoother(alpha: 0.35)
         lastFeatures = .empty
-        lastRun = 0
         lastCompletedRun = nil
-        configure(for: teachingSituation)
-    }
-
-    private func shouldAnalyze(at now: CFTimeInterval) -> Bool {
-        guard now - lastRun >= minInterval else { return false }
-        lastRun = now
-        return true
     }
 
     private func performRequests(
         _ requests: VisionRequests,
+        load: VisionSchedule.Load,
         with handler: VNImageRequestHandler
     ) -> VisionRequestCoverage? {
-        let candidates: [(VisionRequestCoverage, [VNRequest])] = [
-            (.full, requests.full),
-            (.mid, requests.mid),
-            (.core, requests.core)
-        ]
+        let core: [(VisionRequestCoverage, [VNRequest])] = [(.core, requests.core)]
+        let candidates = load == .core ? core : [(.full, requests.full), (.mid, requests.mid)] + core
         for (coverage, requestSet) in candidates where (try? handler.perform(requestSet)) != nil {
             return coverage
         }
@@ -127,7 +112,6 @@ final class VisionClassroomAnalyzer {
             $0.personVerticalSpread = layout.verticalSpread
             $0.personClusteredness = layout.clusteredness
             $0.estimatedClusterCount = layout.estimatedClusterCount
-            $0.faceScaleScore = layout.faceScaleScore
             $0.boardTextDensity = board.textSupport
             $0.secondaryWritingSurfaceSupport = secondaryBoardSupport
             $0.actorScaleVariance = CVFeatureFusion.actorScaleVariance(personRects: people.rects)
@@ -135,13 +119,6 @@ final class VisionClassroomAnalyzer {
         }
         return features
     }
-}
-
-private func visionCadence(for preset: TeachingSituationPreset) -> CFTimeInterval {
-    if preset.prefersMultiPerson { return 0.45 }
-    if preset.minPeople >= 3 { return 0.45 }
-    if preset.requiresBoard { return 0.55 }
-    return 0.50
 }
 
 enum VisionRequestCoverage: Equatable {
@@ -186,11 +163,13 @@ private struct BoardObservation {
     var textSupport = 0.0
     var secondarySupport = 0.0
     var edgeSupport = 0.0
+    private let frameAspect: Double
 
-    init(requests: VisionRequests, coverage: VisionRequestCoverage) {
+    init(requests: VisionRequests, coverage: VisionRequestCoverage, frameAspect: Double) {
+        self.frameAspect = frameAspect
         let candidates = (requests.rectangles.results ?? []).map { observation in
             let rect = visionTopLeft(observation.boundingBox)
-            let aspect = CVFeatureFusion.boardAspectQuality(for: rect)
+            let aspect = CVFeatureFusion.boardAspectQuality(for: rect, frameAspect: frameAspect)
             let geometry = CVFeatureFusion.boardGeometryQuality(for: rect)
             return VisionRectangleCandidate(
                 rect: rect,
@@ -209,7 +188,7 @@ private struct BoardObservation {
         textSupport = CVFeatureFusion.boardTextSupport(board: rect, textRects: textRects)
         if rect == nil, let cluster = visionTextCluster(textRects), textSupport >= 0.45 {
             rect = cluster
-            aspectQuality = CVFeatureFusion.boardAspectQuality(for: cluster)
+            aspectQuality = CVFeatureFusion.boardAspectQuality(for: cluster, frameAspect: frameAspect)
             geometryQuality = CVFeatureFusion.boardGeometryQuality(for: cluster)
             confidence = min(0.62, 0.35 + 0.4 * textSupport)
         } else if textSupport > 0.35 {
@@ -245,7 +224,7 @@ private struct BoardObservation {
             ?? (observation as? VNRectangleObservation).map { Double($0.confidence) } ?? 0
         guard rect == nil, documentConfidence >= 0.30 else { return }
         rect = document
-        aspectQuality = CVFeatureFusion.boardAspectQuality(for: document)
+        aspectQuality = CVFeatureFusion.boardAspectQuality(for: document, frameAspect: frameAspect)
         geometryQuality = CVFeatureFusion.boardGeometryQuality(for: document)
         confidence = min(1, documentConfidence * 0.7 + aspectQuality * 0.15 + geometryQuality * 0.15)
     }

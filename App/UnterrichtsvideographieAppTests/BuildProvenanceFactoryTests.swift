@@ -8,16 +8,16 @@ final class BuildProvenanceFactoryTests: XCTestCase {
     func testComposedAlgorithmVersionsArePinned() {
         XCTAssertEqual(
             BuildProvenanceFactory.capture(for: .evidenceSafe).algorithmVersion,
-            "capture-observability-v1"
+            "capture-observability-v2"
         )
         XCTAssertEqual(
             BuildProvenanceFactory.capture(for: .experimentalResearch).algorithmVersion,
-            "capture-observability-v1+experimental-coding-rules-v1+frame-windows-v2"
+            "capture-observability-v2+experimental-coding-rules-v2+frame-windows-v3"
         )
         XCTAssertEqual(BuildProvenanceFactory.export.algorithmVersion, "study-package-v1")
         XCTAssertEqual(
             BuildProvenanceFactory.researchArtifact.algorithmVersion,
-            "capture-observability-v1+experimental-coding-rules-v1+frame-windows-v2"
+            "capture-observability-v2+experimental-coding-rules-v2+frame-windows-v3"
         )
     }
 }

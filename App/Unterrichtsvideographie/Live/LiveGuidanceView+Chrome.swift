@@ -2,433 +2,419 @@ import GuidanceEngine
 import SessionCore
 import SwiftUI
 
+// MARK: - Arrangement
+
 extension LiveGuidanceView {
-    func liveStage(previewHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    sessionHeading
-                    LocalityMark()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, Space.m)
-            }
-            if dynamicTypeSize.isAccessibilitySize && previewIsUnavailable {
-                accessiblePreviewUnavailableState
-            } else {
+    /// Preview and dock keep their places; only the list between them scrolls. At accessibility
+    /// sizes the dock keeps button, time and state, and everything else scrolls.
+    @ViewBuilder
+    func stageArea(_ layout: CaptureScreenLayout) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            accessibleArea(layout)
+        } else {
+            let arrangement = layout.isSideBySide
+                ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            arrangement {
                 previewPane
-                    .frame(height: previewHeight)
                     .frame(maxWidth: .infinity)
-                    .clipped()
-                    .overlay { Rectangle().strokeBorder(Room.rule, lineWidth: 1) }
-            }
-            signalStrip.padding(.vertical, Space.l)
-            captureDock
-            Text("Direkte technische Beobachtungen · keine Unterrichtsbewertung")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Room.tertiary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, Space.l)
-        }
-        .padding(Space.l)
-    }
-
-    var liveToolbar: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    exitButton
-                    detailsButton
+                    .frame(height: layout.previewHeight)
+                VStack(spacing: 0) {
+                    ScrollView { signalList(layout) }
+                    captureDock(layout)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                standardToolbar
-            }
-        }
-        .padding(.horizontal, Space.gutterCompact)
-        .padding(.vertical, Space.xs)
-        .background(Room.surface)
-        .overlay(alignment: .bottom) { Rule() }
-    }
-
-    private var standardToolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.gutterCompact) {
-                exitButton
-                Spacer(minLength: 0)
-                sessionHeading
-                Spacer(minLength: 0)
-                detailsButton
-            }
-            VStack(alignment: .leading, spacing: Space.s) {
-                HStack { exitButton; Spacer(); detailsButton }
-                sessionHeading
+                .frame(width: layout.isSideBySide ? layout.panelWidth : nil)
+                .overlay(alignment: .leading) {
+                    if layout.isSideBySide { Rectangle().fill(Ink.line).frame(width: 1).accessibilityHidden(true) }
+                }
             }
         }
     }
 
-    private var exitButton: some View {
-        Button(action: onExit) {
-            Label("Sitzung", systemImage: "arrow.left")
+    @ViewBuilder
+    private func accessibleArea(_ layout: CaptureScreenLayout) -> some View {
+        let scrolling = ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                sessionHeading.padding(.horizontal, gutter).padding(.vertical, Space.m)
+                previewPane.frame(maxWidth: .infinity).frame(height: layout.previewHeight)
+                signalList(layout)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(InkButtonStyle(kind: .quiet))
-        .accessibilityIdentifier("live.exit")
-        .accessibilityLabel("Zur Sitzung")
+        if layout.isSideBySide {
+            HStack(spacing: 0) {
+                scrolling
+                ViewThatFits(in: .vertical) {
+                    captureDock(layout)
+                    ScrollView { captureDock(layout) }
+                }
+                .frame(width: layout.panelWidth)
+                .frame(maxHeight: .infinity)
+                .background(Ink.surface)
+            }
+        } else {
+            VStack(spacing: 0) {
+                scrolling
+                captureDock(layout)
+            }
+        }
     }
 
-    private var sessionHeading: some View {
-        VStack(alignment: dynamicTypeSize.isAccessibilitySize || horizontalSizeClass != .regular ? .leading : .center, spacing: Space.xxs) {
+    var gutter: CGFloat { Space.gutterCompact }
+}
+
+// MARK: - Top bar
+
+extension LiveGuidanceView {
+    @ViewBuilder
+    var topBar: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            // Title and measurements move into the scrolling part, so that the bar stays one line.
+            if !liveStore.navigationIsLocked {
+                bar { exitButton(showsTitle: true); Spacer(minLength: 0) }
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                bar { exitButton(showsTitle: true); sessionHeading.fixedSize(); Spacer(minLength: 0); detailsButton }
+                bar { exitButton(showsTitle: false); sessionHeading; Spacer(minLength: 0); detailsButton }
+            }
+        }
+    }
+
+    private func bar(@ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: Space.l, content: content)
+            .padding(.horizontal, gutter)
+            .padding(.vertical, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .overlay(alignment: .bottom) { Rule() }
+    }
+
+    /// Absent while a take starts or runs. The line under the stop button says why.
+    @ViewBuilder
+    private func exitButton(showsTitle: Bool) -> some View {
+        if !liveStore.navigationIsLocked {
+            Button(action: onExit) {
+                HStack(spacing: Space.xs) {
+                    Image(systemName: "chevron.left").imageScale(.medium)
+                    if showsTitle { Text("Sitzung").fixedSize() }
+                }
+                .frame(minWidth: showsTitle ? nil : Space.xl, alignment: .leading)
+            }
+            .buttonStyle(ActionButtonStyle(kind: .quiet))
+            .accessibilityIdentifier("live.exit")
+            .accessibilityLabel("Zur Sitzung")
+        }
+    }
+
+    var sessionHeading: some View {
+        let summary = appStore.session.context.lessonDE
+        return VStack(alignment: .leading, spacing: 0) {
             Text(appStore.session.title.isEmpty ? "Neue Sitzung" : appStore.session.title)
                 .font(Typeface.heading)
-                .foregroundStyle(Room.primary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-            Text([appStore.session.context.subject,
-                  appStore.session.context.gradeLevel.isEmpty ? "" : "Klasse \(appStore.session.context.gradeLevel)"]
-                .filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(Typeface.valueSmall)
-                .foregroundStyle(Room.secondary)
-        }
-    }
-
-    private var detailsButton: some View {
-        Button { inspectorIsVisible.toggle() } label: {
-            Label("Messwerte & Freigaben", systemImage: "list.bullet.rectangle")
-        }
-        .buttonStyle(InkButtonStyle(kind: horizontalSizeClass == .regular ? .secondary : .quiet))
-        .accessibilityIdentifier("live.inspector.toggle")
-    }
-
-    var inspectorPane: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.l) {
-                Text("Messwerte & Freigaben")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Room.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: Space.s)
-                Button("Fertig") { inspectorIsVisible = false }
-                    .buttonStyle(InkButtonStyle(kind: .quiet))
+                .foregroundStyle(Ink.primary)
+            if !summary.isEmpty {
+                Text(summary)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Ink.tertiary)
             }
-            .padding(.horizontal, Space.xl)
-            .padding(.vertical, Space.m)
-            Rule()
-            liveGuidanceEvidencePane(maximumDimensions: 4)
         }
-        .roomSurface()
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
-    var captureDock: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize || horizontalSizeClass != .regular {
-                    compactConsole
+    var detailsButton: some View {
+        Button { sheet = .details } label: { Text("Messwerte").fixedSize() }
+            .buttonStyle(ActionButtonStyle(kind: .quiet))
+            .accessibilityHint("Zeigt Messwerte, Gerät und Freigaben")
+            .accessibilityIdentifier("live.inspector.toggle")
+    }
+}
+
+// MARK: - Dock
+
+extension LiveGuidanceView {
+    func captureDock(_ layout: CaptureScreenLayout) -> some View {
+        VStack(alignment: .leading, spacing: layout.dockIsCompact ? Space.s : Space.m) {
+            timingBlock(layout)
+            if !dynamicTypeSize.isAccessibilitySize, !layout.dockIsMinimal, stage != .ended { audioMeter }
+            recordBlock
+            if !layout.dockIsCompact, stage != .ended { dockHint }
+        }
+        .padding(.horizontal, gutter)
+        .padding(.vertical, layout.dockIsCompact ? Space.m : Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Ink.surface)
+        .overlay(alignment: .top) { Rule() }
+        .accessibilityElement(children: .contain)
+        // The dock always shows the button and the time together, whatever the text size.
+        .dynamicTypeSize(...(layout.panelIsNarrow ? DynamicTypeSize.accessibility1 : .accessibility3))
+    }
+
+    private func timingBlock(_ layout: CaptureScreenLayout) -> some View {
+        let isCompact = layout.dockIsCompact
+        return TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let progress = CaptureProgress(
+                elapsed: TimeInterval(shownSeconds), plannedMinutes: appStore.session.plannedDurationMinutes
+            )
+            VStack(alignment: .leading, spacing: Space.s) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    clock(progress, font: Typeface.timecode)
+                    recordingState(isCompact: isCompact)
                 } else {
-                    HStack(alignment: .top, spacing: 0) {
-                        timingBlock
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.trailing, Space.xl)
-                        consoleDivider
-                        audioMeter
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Space.xl)
-                        consoleDivider
-                        recordBlock
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, Space.xl)
+                    HStack(alignment: .center, spacing: Space.m) {
+                        clock(progress, font: layout.panelIsNarrow ? Typeface.timecodeInline : Typeface.timecode)
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: Space.xxs) {
+                            recordingState(isCompact: isCompact)
+                            Text(progress.planDE)
+                                .font(Typeface.valueSmall)
+                                .foregroundStyle(Ink.secondary)
+                        }
+                        .multilineTextAlignment(.trailing)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
+                    if !layout.dockIsMinimal { CaptureRail(fraction: progress.fraction, isRunning: stage == .running) }
                 }
             }
-            .padding(.vertical, Space.l)
-            Rule()
-        }
-        .accessibilityElement(children: .contain)
-    }
-
-    private var compactConsole: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            recordBlock
-            Rule()
-            timingBlock
-            Rule()
-            audioMeter
         }
     }
 
-    private var consoleDivider: some View {
-        Rectangle()
-            .fill(Room.rule)
-            .frame(width: 1)
-            .frame(maxHeight: .infinity)
-            .accessibilityHidden(true)
+    /// Before a take the clock reads zero, even if an earlier attempt failed.
+    private var shownSeconds: Int {
+        switch stage {
+        case .idle, .starting: 0
+        case .running, .securing: liveStore.takeSeconds
+        case .ended: endedSeconds ?? 0
+        }
+    }
+
+    private func clock(_ progress: CaptureProgress, font: Font) -> some View {
+        HStack(spacing: Space.m) {
+            if stage == .running {
+                RecordingLamp()
+            }
+            Text(progress.clockText)
+                .font(font)
+                .monospacedDigit()
+                .foregroundStyle(stage == .idle || stage == .starting ? Ink.secondary : Ink.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .layoutPriority(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(stage == .ended ? "Länge der Aufnahme" : "Aufnahmezeit")
+        .accessibilityValue("\(CaptureProgress.spokenDE(seconds: progress.elapsedSeconds)), \(progress.planDE)")
+        .accessibilityAddTraits(stage == .running ? .updatesFrequently : [])
+    }
+
+    private func recordingState(isCompact: Bool) -> some View {
+        Group {
+            switch stage {
+            case .idle:
+                let gate = startGate
+                if gate.reasons.isEmpty {
+                    StatusMark("Bereit", kind: .secured)
+                } else {
+                    StatusMark(isCompact ? gate.openPointsDE : "Noch nicht bereit", kind: .attention)
+                }
+            case .starting: StatusMark("Startet", kind: .open)
+            // The red dot beside the time is the symbol to these words.
+            case .running: Text("Aufnahme läuft").font(Typeface.label).foregroundStyle(Ink.primary)
+            case .securing: StatusMark("Wird gesichert", kind: .open)
+            case .ended:
+                let kind = ending?.kind ?? .unconfirmed
+                StatusMark(kind.stateDE, kind: kind.mark)
+            }
+        }
+        .accessibilityIdentifier("live.recordingState")
     }
 
     private var audioMeter: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            FormLabel("Ton")
-            LiveAudioMeter(peak: previewIsUnavailable ? 0 : liveStore.audioSample.peakLevel,
-                           average: previewIsUnavailable ? 0 : liveStore.audioSample.averageLevel)
-                .frame(height: 20)
-                .accessibilityLabel("Gemessener Audiopegel")
-                .accessibilityValue(audioStatusText)
-            Text(liveStore.usingSimulatorFallback || liveStore.privacyCoverIsVisible
-                 ? "Audiosignal nicht verfügbar" : filming.audio.message)
+        HStack(spacing: Space.s) {
+            Text("Ton").font(Typeface.caption).foregroundStyle(Ink.secondary)
+            LiveAudioMeter(level: audioIsMeasured
+                ? max(liveStore.audioSample.peakLevel, liveStore.audioSample.averageLevel) : 0)
+                .frame(height: Space.s)
+            Text(audioStatusText)
                 .font(Typeface.caption)
-                .foregroundStyle(Room.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Sprachverständlichkeit wird nicht gemessen.")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Room.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(audioNeedsAttention ? Ink.attention : Ink.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Gemessener Audiopegel")
+        .accessibilityValue(audioStatusText)
     }
 
-    private var timingBlock: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Group {
-                if liveStore.isRecording, let recordingStartedAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(elapsedTimeLabel(from: recordingStartedAt, to: context.date))
-                    }
-                } else {
-                    Text("00:00")
-                }
-            }
-            .font(Typeface.timecode)
-            .monospacedDigit()
-            .foregroundStyle(Room.primary)
-            Text("geplant \(appStore.session.plannedDurationMinutes) Min.")
-                .font(Typeface.valueSmall)
-                .foregroundStyle(Room.secondary)
-            Group {
-                if appStore.session.canStartNewCapture {
-                    StatusMark("Erhebung und lokale Reflexion freigegeben", kind: .secured)
-                } else {
-                    StatusMark("Freigaben für Aufnahme fehlen", kind: .attention)
-                }
-            }
-            .padding(.top, Space.xs)
-        }
-    }
-
+    @ViewBuilder
     private var recordBlock: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            Button {
-                liveStore.isRecording ? liveStore.stopRecording() : beginRecording()
-            } label: {
-                Text(recordActionTitle)
+        if stage == .ended {
+            switch ending?.kind {
+            case .saved: reflectionButton("Jetzt auswerten")
+            case .needsDecision: reflectionButton("In der Reflexion prüfen")
+            case .unconfirmed, .failed, nil: EmptyView()
             }
-            .buttonStyle(RecordButtonStyle(isRecording: liveStore.isRecording))
-            .disabled(liveStore.isStartingRecording || liveStore.isPreparingRecording || liveStore.isFinalizingRecording
-                || (!liveStore.isRecording && (audioCheck.blocksCapture || !readiness.canOverrideQualityWarnings || !overrideIsValid)))
-            .accessibilityIdentifier("live.captureDock")
-            .accessibilityLabel(liveStore.isRecording ? "Aufnahme stoppen" : "Aufnahme starten")
-            StatusMark(recordingStateLabel, kind: recordingStateKind)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(recordingStateLabel)
-                .accessibilityIdentifier("live.recordingState")
-                .accessibilityValue(recordingStateAccessibilityValue)
-            if !liveStore.isRecording && !liveStore.runtimeStatus.spokenAudioCheckCompleted {
-                Button("Sprechprobe und Startbedingungen prüfen") { inspectorIsVisible = true }
-                    .buttonStyle(InkButtonStyle(kind: .quiet))
-            } else {
-                Text(liveStore.recordStatusMessage ?? "Freigaben werden beim Start erneut geprüft.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(Room.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        } else {
+            Button(action: recordButtonPressed) { Text(recordActionTitle) }
+                .buttonStyle(RecordButtonStyle(isRecording: stage == .running, isBusy: stage != .running && stage != .idle))
+                .disabled(stage == .running ? false : stage != .idle || !startGate.canStart)
+                .keyboardShortcut("r", modifiers: .command)
+                .accessibilityIdentifier("live.captureDock")
+                .accessibilityHint(stage == .idle ? startGate.hintDE : "")
         }
     }
 
-    private var signalStrip: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Rule()
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 0) {
-                    directReadout("Bild", id: "currentFrame")
-                    consoleDivider
-                    directReadout("Lage", id: "level")
-                    consoleDivider
-                    directReadout("Belichtung", id: "exposure")
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 0) {
-                    directReadout("Bild", id: "currentFrame")
-                    Rule()
-                    directReadout("Lage", id: "level")
-                    Rule()
-                    directReadout("Belichtung", id: "exposure")
-                }
-            }
-            Rule()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("live.signalStrip")
-    }
-
-    private func directReadout(_ title: String, id: String) -> some View {
-        let dimension = liveStore.guidance.observability.dimensions.first { $0.id == id }
-        let noImage = liveStore.privacyCoverIsVisible || liveStore.usingSimulatorFallback
-        let status: CaptureObservabilityDimension.Status = noImage ? .unavailable
-            : (dimension?.status ?? (id == "currentFrame" ? .pass : .unavailable))
-        let value = status == .unavailable ? "Nicht verfügbar"
-            : status == .pass ? (id == "currentFrame" ? "Aktuell" : "Unauffällig")
-            : status == .fail ? "Kritisch" : "Prüfen"
-        return VStack(alignment: .leading, spacing: Space.xs) {
-            FormLabel(title, small: true)
-            Label {
-                Text(value).fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: observabilityIcon(status)).imageScale(.small)
-            }
-            .labelStyle(ReadoutLabelStyle())
-            .font(Typeface.callout.weight(.medium))
-            .foregroundStyle(observabilityColor(status))
-        }
-        .padding(.horizontal, Space.m)
-        .padding(.vertical, Space.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var recordingStateLabel: String {
-        if liveStore.isFinalizingRecording { return "Datei wird geprüft und lokal gesichert." }
-        if liveStore.isStartingRecording { return "Aufnahme startet…" }
-        if liveStore.isRecording { return "Aufnahme läuft · kontinuierlicher Take" }
-        return readiness.canRecord ? "Direkte Startbedingungen erfüllt" : "Aufnahmebedingungen prüfen"
-    }
-
-    private var recordingStateKind: StatusMark.Kind {
-        if liveStore.isFinalizingRecording || liveStore.isStartingRecording { return .open }
-        if liveStore.isRecording { return .neutral }
-        return readiness.canRecord ? .secured : .attention
+    private func reflectionButton(_ title: String) -> some View {
+        Button(title, action: onOpenReflection)
+            .buttonStyle(ActionButtonStyle(kind: .primary, fullWidth: true))
+            .accessibilityIdentifier("live.openReflection")
     }
 
     private var recordActionTitle: String {
-        if liveStore.isFinalizingRecording { return "Aufnahme wird gesichert…" }
-        if liveStore.isStartingRecording { return "Aufnahme startet…" }
-        return liveStore.isRecording ? "Aufnahme beenden" : "Aufnahme starten"
-    }
-
-    private func elapsedTimeLabel(from start: Date, to end: Date) -> String {
-        let duration = max(0, Int(end.timeIntervalSince(start)))
-        return String(format: "%02d:%02d", duration / 60, duration % 60)
-    }
-
-    func metricRow(_ title: String, _ value: Double) -> some View {
-        instrumentRow(title, String(format: "%.0f %%", value * 100))
-    }
-
-    /// A measured value: interface label, graphite mono reading.
-    func instrumentRow(_ title: String, _ value: String) -> some View {
-        LabeledContent {
-            Text(value)
-                .font(Typeface.valueSmall)
-                .monospacedDigit()
-                .foregroundStyle(Room.instrument)
-                .multilineTextAlignment(.trailing)
-        } label: {
-            Text(title)
-                .font(Typeface.callout)
-                .foregroundStyle(Room.primary)
+        switch stage {
+        case .idle, .ended: "Aufnahme starten"
+        case .starting: "Aufnahme startet …"
+        case .running: "Aufnahme beenden"
+        case .securing: "Wird gesichert …"
         }
     }
 
-    func observabilityIcon(_ status: CaptureObservabilityDimension.Status) -> String {
-        switch status {
-        case .pass: return "checkmark"
-        case .warn: return "exclamationmark.triangle"
-        case .fail: return "xmark.octagon"
-        case .unavailable: return "minus"
+    /// The reason under the button, and the way past it when only technical points are open.
+    @ViewBuilder
+    var dockHint: some View {
+        let offersOverride = stage == .idle && startGate.offersOverride
+        let arrangement = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.m))
+        arrangement {
+            if let hint = dockHintText {
+                Text(hint)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("live.recordStatus")
+            }
+            if offersOverride {
+                Button { sheet = .override } label: { Text("Trotzdem starten").fixedSize() }
+                    .buttonStyle(ActionButtonStyle(kind: .quiet))
+                    .accessibilityHint("Verlangt eine Begründung")
+                    .accessibilityIdentifier("live.forceOverride")
+            }
         }
     }
 
-    func observabilityColor(_ status: CaptureObservabilityDimension.Status) -> Color {
-        switch status {
-        case .pass: return Room.secondary
-        case .warn: return Room.attention
-        case .fail: return Room.fault
-        case .unavailable: return Room.tertiary
-        }
-    }
-
-    func observabilityValue(_ dimension: CaptureObservabilityDimension) -> String {
-        dimension.value.map { String(format: "%.0f %%", $0 * 100) } ?? "-"
-    }
-}
-
-private struct ReadoutLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            configuration.icon
-            configuration.title
+    private var dockHintText: String? {
+        switch stage {
+        case .idle: startGate.hintDE
+        case .starting, .running: "Andere Bereiche sind bis zum Ende der Aufnahme gesperrt."
+        case .securing: "Lassen Sie die App geöffnet, bis die Aufnahme gesichert ist."
+        case .ended: nil
         }
     }
 }
 
-/// The one signal-red control: it starts and ends the take. Disabled, it
-/// carries no red at all.
+// MARK: - Parts
+
+extension CaptureEnding.Kind {
+    var mark: StatusMark.Kind {
+        switch self {
+        case .saved: .secured
+        case .needsDecision, .unconfirmed: .attention
+        case .failed: .fault
+        }
+    }
+
+    var stateDE: String {
+        switch self {
+        case .saved: "Gespeichert"
+        case .needsDecision: "Noch zu prüfen"
+        case .unconfirmed: "Noch nicht bestätigt"
+        case .failed: "Nicht gespeichert"
+        }
+    }
+}
+
+/// The one control in the shape of a pill. It is red only while a take runs.
 struct RecordButtonStyle: ButtonStyle {
     let isRecording: Bool
-    var compact = false
+    /// Between start, take and saved file there is nothing to press, so the symbol disappears.
+    var isBusy = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: Space.m) {
-            Image(systemName: isRecording ? "stop.fill" : "circle.fill")
-                .imageScale(.medium)
-                .foregroundStyle(glyph)
-                .accessibilityHidden(true)
+            if !isBusy {
+                Image(systemName: isRecording ? "stop.fill" : "circle.fill")
+                    .imageScale(.medium)
+                    .accessibilityHidden(true)
+            }
             configuration.label
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Typeface.body.weight(.semibold))
+        .font(Typeface.heading)
         .foregroundStyle(text)
-        .multilineTextAlignment(.leading)
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.m)
-        .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? Space.target : 56)
-        .background(fill, in: RoundedRectangle(cornerRadius: Radius.control))
-        .overlay {
-            if !isRunning {
-                RoundedRectangle(cornerRadius: Radius.control)
-                    .strokeBorder(isEnabled ? Room.ruleStrong : Room.rule, lineWidth: 1)
-            }
-        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(fill, in: Capsule())
+        .overlay { if !isEnabled { Capsule().strokeBorder(Ink.outline, lineWidth: 1) } }
         .opacity(configuration.isPressed ? 0.72 : 1)
-        .contentShape(Rectangle())
+        .contentShape(Capsule())
     }
 
-    private var isRunning: Bool { isRecording && isEnabled }
-
-    private var fill: Color { isRunning ? Room.signalDeep : Room.raised }
+    private var fill: Color {
+        guard isEnabled else { return .clear }
+        return isRecording ? Ink.recordingFill : Ink.primary
+    }
 
     private var text: Color {
-        guard isEnabled else { return Room.tertiary }
-        return Room.primary
+        guard isEnabled else { return Ink.tertiary }
+        return isRecording ? .white : Ink.canvas
     }
+}
 
-    private var glyph: Color {
-        guard isEnabled else { return Room.tertiary }
-        return isRecording ? Room.primary : Room.signal
+struct RecordingLamp: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var side: CGFloat = 14
+
+    var body: some View {
+        Circle().fill(Ink.recording).frame(width: side, height: side).accessibilityHidden(true)
+    }
+}
+
+/// Elapsed against planned time, between an in point and an out point.
+struct CaptureRail: View {
+    let fraction: Double
+    let isRunning: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            RangeRail(thickness: 6, edge: 3).fill(Ink.line)
+            RangeRail(thickness: 0, edge: 3).fill(Ink.tertiary)
+            if fraction > 0 {
+                let color = isRunning ? Ink.recording : Ink.human
+                Rectangle()
+                    .fill(color)
+                    .frame(width: max(3, geometry.size.width * fraction), height: 6)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                Rectangle().fill(color).frame(width: 3)
+            }
+        }
+        .frame(height: 14)
+        .accessibilityHidden(true)
     }
 }
 
 /// A current amplitude sample, not a calibrated scientific quality scale.
 private struct LiveAudioMeter: View {
-    let peak: Double
-    let average: Double
+    let level: Double
     private let segments = 24
 
     var body: some View {
-        let level = min(1, max(0, max(peak, average)))
         HStack(spacing: Space.xxs) {
             ForEach(0..<segments, id: \.self) { index in
                 let position = Double(index) / Double(segments)
                 Rectangle()
-                    .fill(position < level ? (position >= 0.85 ? Room.attention : Room.instrument) : Room.rule)
+                    .fill(position < level ? (position >= 0.85 ? Ink.attention : Ink.instrument) : Ink.line)
             }
         }
-        .accessibilityElement(children: .ignore)
     }
 }

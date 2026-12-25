@@ -44,7 +44,8 @@ extension SpokenAudioCheckModel {
         return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
-    func cleanupAbandonedFiles() {
+    /// Also called at startup: a check cut off by the end of the app leaves a voice recording behind.
+    static func cleanupAbandonedFiles() {
         let fileManager = FileManager.default
         let temporaryDirectory = fileManager.temporaryDirectory
         guard let candidates = try? fileManager.contentsOfDirectory(
@@ -63,6 +64,8 @@ extension SpokenAudioCheckModel {
     }
 
     func deactivateAudioSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard usesAudioSession else { return }
+        usesAudioSession = false
+        try? setAudioSessionActive(false)
     }
 }

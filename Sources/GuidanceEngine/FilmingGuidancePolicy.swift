@@ -1,11 +1,5 @@
 import Foundation
 
-/// Capture phase for continuous classroom recording (Derry: continuous take).
-public enum FilmingPhase: String, Equatable, Sendable {
-    case preRoll
-    case recording
-}
-
 /// How a tip should be presented on the live filming surface.
 public enum TipPresentation: String, Equatable, Sendable {
     /// Act on now (pre-roll or critical mid-take).
@@ -42,37 +36,16 @@ public struct PrioritizedTip: Equatable, Identifiable, Sendable {
 
 /// Snapshot for Live UI while guiding the user before and during filming.
 public struct FilmingGuidanceSnapshot: Equatable, Sendable {
-    public struct Values: Sendable {
-        public var phase: FilmingPhase = .preRoll
-        public var rankedTips: [PrioritizedTip] = []
-        public var headlineDE = ""
-        public var audio = AudioGuidance(status: .silent, message: "", actionHint: "", isReady: false)
-        public var liveUpdatesActive = true
-
-        public init() {}
-    }
-
-    public var phase: FilmingPhase
     public var rankedTips: [PrioritizedTip]
-    public var headlineDE: String
     public var audio: AudioGuidance
-    /// Always true when sensors are live - guidance is not frozen at pre-roll.
-    public var liveUpdatesActive: Bool
 
-    public init(_ values: Values = Values()) {
-        phase = values.phase
-        rankedTips = values.rankedTips
-        headlineDE = values.headlineDE
-        audio = values.audio
-        liveUpdatesActive = values.liveUpdatesActive
+    public init(rankedTips: [PrioritizedTip], audio: AudioGuidance) {
+        self.rankedTips = rankedTips
+        self.audio = audio
     }
 
     public var visibleTips: [PrioritizedTip] {
         rankedTips.filter { $0.presentation != .suppressed }
-    }
-
-    public var criticalCount: Int {
-        visibleTips.filter { $0.tip.severity == .critical && $0.presentation == .active }.count
     }
 }
 
@@ -94,45 +67,56 @@ public struct FilmingGuidancePolicy: Sendable {
         isRecording: Bool
     ) -> FilmingGuidanceSnapshot {
         let audio = audioEvaluator.evaluate(audioSample)
-        let phase: FilmingPhase = isRecording ? .recording : .preRoll
-        let ranked = rankedTips(visual: visual, audio: audio, isRecording: isRecording)
-        var values = FilmingGuidanceSnapshot.Values()
-        values.phase = phase
-        values.rankedTips = ranked
-        values.headlineDE = headline(visual: visual, audio: audio, ranked: ranked, isRecording: isRecording)
-        values.audio = audio
-        return FilmingGuidanceSnapshot(values)
+        return FilmingGuidanceSnapshot(
+            rankedTips: rankedTips(visual: visual, audio: audio, sample: audioSample, isRecording: isRecording),
+            audio: audio
+        )
     }
 
     private func rankedTips(
         visual: GuidanceResult,
         audio: AudioGuidance,
+        sample: AudioLevelSample,
         isRecording: Bool
     ) -> [PrioritizedTip] {
-        let audioTips = audioTip(audio, isRecording: isRecording).map { [$0] } ?? []
+        let audioTips = audioTip(audio, sample: sample, isRecording: isRecording).map { [$0] } ?? []
         let visualTips = visual.tips.map { classify(tip: $0, isRecording: isRecording) }
         return (audioTips + visualTips).sorted(by: priorityOrder)
     }
 
-    private func audioTip(_ audio: AudioGuidance, isRecording: Bool) -> PrioritizedTip? {
-        guard !audio.isReady || audio.status == .hot else { return nil }
-        let severity = audioSeverity(for: audio)
+    private func audioTip(_ audio: AudioGuidance, sample: AudioLevelSample, isRecording: Bool) -> PrioritizedTip? {
+        guard !audio.isReady || audio.status == .hot || audio.status == .clipping else { return nil }
+        // Quiet seat work is part of a lesson; only the absence of any signal points to the microphone.
+        let isQuietLesson = isRecording && audio.status == .silent
+            && max(sample.peakLevel, sample.averageLevel) > AudioReadinessEvaluator.noSignalMax
+        let severity: GuidanceSeverity
+        if isQuietLesson {
+            severity = .info
+        } else if isRecording, audio.status == .clipping, !audio.isReady, !sample.externalMicIndicated {
+            severity = .warning // Nothing can be done about it before the take has ended.
+        } else {
+            severity = audioSeverity(for: audio)
+        }
         let tip = GuidanceTip((
-            id: "audio-\(audio.status.rawValue)", category: .general, severity: severity,
-            message: audio.message, actionHint: isRecording ? midTakeAudioAction(audio) : audio.actionHint
+            id: "audio-\(audio.status.rawValue)", category: .audio, severity: severity,
+            message: isQuietLesson ? "Gerade ist es sehr leise." : audio.message,
+            actionHint: isQuietLesson
+                ? "In einer Stillarbeit ist das normal. Sonst das Mikrofon prüfen."
+                : isRecording ? midTakeAudioAction(audio, external: sample.externalMicIndicated) : audio.actionHint
         ))
         return PrioritizedTip(
             tip: tip, presentation: .active, rank: severityRank(severity),
-            phaseNoteDE: isRecording ? "Während der Aufnahme · Audio" : nil
+            phaseNoteDE: isRecording ? "Während der Aufnahme: Ton" : nil
         )
     }
 
     private func audioSeverity(for audio: AudioGuidance) -> GuidanceSeverity {
         switch audio.status {
-        case .clipping, .silent, .dropout: return .critical
+        case .clipping: return audio.isReady ? .info : .critical
+        case .silent, .dropout: return .critical
         case .low: return .warning
         case .hot: return audio.isReady ? .info : .warning
-        case .good: return .info
+        case .good, .unavailable: return .info
         }
     }
 
@@ -140,30 +124,6 @@ public struct FilmingGuidancePolicy: Sendable {
         if left.rank != right.rank { return left.rank < right.rank }
         if left.tip.severity != right.tip.severity { return left.tip.severity > right.tip.severity }
         return left.tip.id < right.tip.id
-    }
-
-    private func headline(
-        visual: GuidanceResult,
-        audio: AudioGuidance,
-        ranked: [PrioritizedTip],
-        isRecording: Bool
-    ) -> String {
-        isRecording ? recordingHeadline(ranked) : preRollHeadline(visual: visual, audio: audio)
-    }
-
-    private func recordingHeadline(_ ranked: [PrioritizedTip]) -> String {
-        let criticalCount = ranked.filter { $0.presentation == .active && $0.tip.severity == .critical }.count
-        return criticalCount > 0
-            ? "Aufnahme läuft - \(criticalCount) kritische Hinweise (Take möglichst fortsetzen)."
-            : "Aufnahme läuft - Live-Überwachung aktiv (kontinuierlicher Take)."
-    }
-
-    private func preRollHeadline(visual: GuidanceResult, audio: AudioGuidance) -> String {
-        let criticalCount = visual.tips.filter { $0.severity == .critical }.count
-        if criticalCount > 0 { return "Vor der Aufnahme: \(criticalCount) kritische Punkte beheben." }
-        return audio.isReady
-            ? "Pre-Roll: Bild, Lage und Audio prüfen - dann kontinuierliche Aufnahme starten."
-            : "Vor der Aufnahme: Audiopegel prüfen."
     }
 
     // MARK: - Classification
@@ -181,21 +141,19 @@ public struct FilmingGuidancePolicy: Sendable {
 
     private func recordingClassification(for tip: GuidanceTip) -> PrioritizedTip {
         // Mid-take: continuous classroom capture prefers not reframing for mild issues.
-        if tip.severity == .ok {
+        // What the image analysis cannot tell right now is nothing to act on or to check later.
+        if tip.severity == .ok || Self.analysisStateIDs.contains(tip.id) {
             return PrioritizedTip(tip: tip, presentation: .suppressed, rank: 90)
         }
 
         if isCriticalMidTake(tip) {
-            var adjusted = tip
-            if !adjusted.actionHint.contains("Take") {
-                adjusted = GuidanceTip((
-                    id: tip.id,
-                    category: tip.category,
-                    severity: tip.severity,
-                    message: tip.message,
-                    actionHint: midTakeAction(for: tip)
-                ))
-            }
+            let adjusted = GuidanceTip((
+                id: tip.id,
+                category: tip.category,
+                severity: tip.severity,
+                message: tip.message,
+                actionHint: midTakeAction(for: tip)
+            ))
             return PrioritizedTip(
                 tip: adjusted,
                 presentation: .active,
@@ -210,15 +168,17 @@ public struct FilmingGuidancePolicy: Sendable {
             category: tip.category,
             severity: tip.severity,
             message: tip.message,
-            actionHint: "Nach dem Take prüfen: " + tip.actionHint
+            actionHint: "Nach der Aufnahme prüfen: " + tip.actionHint
         ))
         return PrioritizedTip(
             tip: post,
             presentation: .postTakeNote,
             rank: 40 + severityRank(tip.severity),
-            phaseNoteDE: "Nach dem Take (kontinuierliche Aufnahme nicht unterbrechen)"
+            phaseNoteDE: "Für später (Aufnahme nicht unterbrechen)"
         )
     }
+
+    private static let analysisStateIDs: Set<String> = ["observability-structure", "observability-signalStability", "cv-unstable"]
 
     /// Issues that still matter during a continuous take (image unusable / audio path).
     private func isCriticalMidTake(_ tip: GuidanceTip) -> Bool {
@@ -229,26 +189,34 @@ public struct FilmingGuidancePolicy: Sendable {
     }
 
     private func midTakeAction(for tip: GuidanceTip) -> String {
+        // A covered or unlit camera cannot wait until after the take.
+        if tip.actionHint == CaptureObservabilityAssessment.uncoverActionDE { return tip.actionHint }
+        let later = "Aufnahme fortsetzen und den Standort erst danach ändern."
         let actions: [GuidanceCategory: String] = [
-            .orientation: "Nur bei starker Schräglage vorsichtig korrigieren - Take möglichst fortsetzen.",
-            .backlight: "Belichtung nicht wild ändern; Take fortsetzen, Standort beim nächsten Take wechseln.",
-            .ceiling: "Neigung minimal korrigieren, wenn SuS/Tafel verloren gehen.",
-            .interaction: "Take fortsetzen; nächsten Take näher/seitlich-frontal platzieren.",
-            .motion: "Stativ ruhig halten - Wackeln erschwert das Erkennen von Bilddetails.",
-            .people: "Take fortsetzen wenn möglich; beim nächsten Take Akteure ins Bild holen."
+            .orientation: "Kamera nur bei starker Abweichung vorsichtig ausrichten.",
+            .backlight: later,
+            .ceiling: "Neigung nur ändern, wenn Tafel oder Lernende aus dem Bild geraten.",
+            .interaction: later,
+            .motion: "Stativ ruhig halten.",
+            .people: "Aufnahme fortsetzen und den Ausschnitt erst danach anpassen."
         ]
         return actions[tip.category]
-            ?? "Hinweis notieren; kontinuierlichen Take nicht für Feinkorrekturen stoppen."
+            ?? "Aufnahme fortsetzen und den Hinweis danach prüfen."
     }
 
-    private func midTakeAudioAction(_ audio: AudioGuidance) -> String {
+    private func midTakeAudioAction(_ audio: AudioGuidance, external: Bool) -> String {
+        let later = "Aufnahme fortsetzen und den Abstand erst danach ändern."
         switch audio.status {
-        case .silent, .clipping, .dropout:
-            return "Sofort Pegel/Mikrofon prüfen - ohne Audio fehlt das Audiosignal der Sequenz."
+        case .clipping where audio.isReady:
+            return "Aufnahme fortsetzen."
+        case .clipping:
+            return external ? "Aufnahmepegel am externen Mikrofon senken." : later
+        case .silent, .dropout, .unavailable:
+            return "Sofort das Mikrofon prüfen."
         case .low:
-            return "Gain leicht erhöhen, wenn möglich ohne den Take zu stoppen."
+            return external ? "Aufnahmepegel am externen Mikrofon leicht erhöhen." : later
         case .hot:
-            return "Gain leicht senken bei Spitzen."
+            return external ? "Aufnahmepegel am externen Mikrofon leicht senken." : later
         case .good:
             return audio.actionHint
         }

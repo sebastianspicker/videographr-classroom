@@ -6,6 +6,18 @@ import SessionCore
 import QuartzCore
 import UIKit
 
+struct TakeOutcome: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case saved
+        /// Media exists but still needs the operator's decision in Reflexion.
+        case kept
+        case failed
+    }
+
+    let kind: Kind
+    let messageDE: String
+}
+
 /// Publishes transient capture state and guidance; `CaptureSessionController` owns AVFoundation objects.
 ///
 /// Production path: sample buffers → `FrameSampler` (luminance + Vision) + `MotionService` →
@@ -26,9 +38,19 @@ final class LiveStore: NSObject, ObservableObject {
     @Published var audioSample = AudioLevelSample()
     @Published var isStartingRecording = false
     @Published var isPreparingRecording = false
-    @Published var isRecording = false
+    @Published var isRecording = false {
+        didSet { if oldValue != isRecording { updateVisionPace() } }
+    }
     @Published var isFinalizingRecording = false
     @Published var recordStatusMessage: String?
+    /// How the last take ended. Stays until the operator acknowledges it or starts another take.
+    @Published var lastTakeOutcome: TakeOutcome?
+    /// Start of the recorded file, independent of view lifetime and clock corrections.
+    @Published var recordingStartedAt: ContinuousClock.Instant?
+    /// Length of the finished take while it is being secured and afterwards.
+    @Published var finalRecordingSeconds: Int?
+    /// Hints that did not justify interrupting the take, to check afterwards. In memory only.
+    @Published var takeNotes: [PrioritizedTip] = []
     /// Blocks the preview whenever an inactive/interrupted capture could expose stale pixels.
     @Published var privacyCoverIsVisible = true
     @Published var canRetryCapture = false
@@ -39,7 +61,7 @@ final class LiveStore: NSObject, ObservableObject {
     @Published var teachingSituation: TeachingSituationID = .frontalBoardInstruction {
         didSet {
             if oldValue != teachingSituation {
-                capture.prepareVision(for: teachingSituation, generation: lifecycleGeneration)
+                capture.prepareVision(generation: lifecycleGeneration)
                 analysis.reset()
                 clearExperimentalOutput()
                 recomputeGuidance()
@@ -63,6 +85,7 @@ final class LiveStore: NSObject, ObservableObject {
                 analysis.reset()
                 clearExperimentalOutput()
                 recomputeGuidance()
+                updateVisionPace()
             }
         }
     }
@@ -79,7 +102,15 @@ final class LiveStore: NSObject, ObservableObject {
     /// attach or roll back its artifact without changing a newer take's UI state.
     internal var deferredArtifactTransactions: [RecordingTransaction: Void] = [:]
     internal var stopRequestedDuringStart = false
-    internal var recordingBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// Why each unresolved take ended; the first cause wins.
+    internal var takeEndReasons: [RecordingTransaction: TakeEndReason] = [:]
+    /// Only the newest take may report its outcome.
+    internal var latestTake: RecordingTransaction?
+    internal var system = CaptureSystemServices()
+    internal var recordingBackgroundTasks: [RecordingTransaction: UIBackgroundTaskIdentifier] = [:]
+    /// Finished takes whose files the device lock made unreadable, in order.
+    internal var postponedAttachments: [PostponedAttachment] = []
+    internal var protectedDataLosses = 0
     internal var expirationRecoveryWorkItem: DispatchWorkItem?
     internal var startAcknowledgementWatchdogWorkItem: DispatchWorkItem?
     internal var finalizationWatchdogWorkItem: DispatchWorkItem?
@@ -87,6 +118,17 @@ final class LiveStore: NSObject, ObservableObject {
     internal var recordingWatchdogs = RecordingTransactionWatchdogs<RecordingTransaction>()
     internal var boundSessionID: UUID?
     internal var requiresFreshLiveSample = true
+    /// The unsmoothed result behind `guidance`: a start decision and an observation need the
+    /// current measurement, not the steadier one on screen.
+    internal var rawGuidance = GuidanceResult(tips: [])
+    internal var guidanceStabilizer = GuidanceStabilizer()
+    internal var recognitionRun = 0
+    internal var audioWindow = AudioSignalWindow()
+    internal var latestAudioInput: CaptureAudioInput?
+    internal var checkedAudioInput: CaptureAudioInput?
+    internal let filmingPolicy = FilmingGuidancePolicy()
+    internal var takeNoteCollector = TakeNoteCollector()
+    internal var resourceWarningLog = CaptureResourceWarningLog()
 
     internal let capture = CaptureSessionController()
     /// Read-only preview handle. Configuration and start/stop stay inside `capture`.
@@ -94,10 +136,8 @@ final class LiveStore: NSObject, ObservableObject {
     internal let motion = MotionService()
     internal let engine = GuidanceEngine()
     internal let researchEngine = ExperimentalResearchEngine()
-    /// Experimental-only smoothing windows and transition detector.
+    /// Experimental-only smoothing windows.
     internal var analysis = ExperimentalAnalysisSession()
-    /// Experimental-only scene/TIMSS rule transitions.
-    @Published var recentTransitions: [SceneTransitionEvent] = []
     internal var lastPersistedSnapshotAt: CFTimeInterval = 0
     internal var lastPersistedObservationAt: CFTimeInterval = 0
     internal let observerStorage = CaptureObserverStorage()
@@ -124,6 +164,20 @@ final class LiveStore: NSObject, ObservableObject {
         configureCaptureObservers()
     }
 
+    /// Elapsed time of the running take, or the final length once it has ended.
+    var takeSeconds: Int {
+        if let finalRecordingSeconds { return finalRecordingSeconds }
+        guard let recordingStartedAt else { return 0 }
+        return Int(recordingStartedAt.duration(to: .now).components.seconds)
+    }
+
+    /// Only the take's own stop control may end a take, so other areas stay closed meanwhile.
+    var navigationIsLocked: Bool {
+        CaptureNavigationRule.isLocked(
+            isPreparing: isPreparingRecording, isStarting: isStartingRecording, isRecording: isRecording
+        )
+    }
+
     internal func persistOperationalObservation(kind: CaptureObservationKind, note: String) {
         guard isStartingRecording || isRecording || isFinalizingRecording,
               let transaction = activeRecordingTransaction,
@@ -132,7 +186,10 @@ final class LiveStore: NSObject, ObservableObject {
         else { return }
         var observationValues = CaptureObservation.Values()
         observationValues.kind = kind
-        observationValues.measurements = CaptureObservation.operationalMeasurements(audio: audioSample)
+        // After a dead microphone the last level would read like a good one.
+        let audio = audioSample.isStale(at: Date()) ? AudioLevelSample() : audioSample
+        observationValues.measurements = CaptureObservation.operationalMeasurements(audio: audio)
+        observationValues.missingReason = audio.isMeasured ? nil : "Nicht verfügbar: audio"
         observationValues.note = note
         let observation = CaptureObservation(observationValues)
         Task { await appStore.attachCaptureObservation(observation, for: boundSessionID) }

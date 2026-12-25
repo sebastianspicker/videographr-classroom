@@ -7,6 +7,7 @@ public struct AudioLevelSample: Equatable, Sendable {
         public var averageLevel = 0.0
         public var externalMicIndicated = false
         public var clippingFraction: Double?
+        public var clippedDeliveries: Int?
         public var channelCount: Int?
         public var sampleRate: Double?
         public var baselineLevelEstimate: Double?
@@ -24,6 +25,8 @@ public struct AudioLevelSample: Equatable, Sendable {
     public var externalMicIndicated: Bool
     /// Fraction of scalar PCM samples at or above the meter's digital clipping threshold.
     public var clippingFraction: Double?
+    /// How many of the last seconds' deliveries clipped; nil for a single delivery.
+    public var clippedDeliveries: Int?
     /// Channel count reported by the current audio buffer.
     public var channelCount: Int?
     /// Sample rate reported by the current audio format.
@@ -34,11 +37,18 @@ public struct AudioLevelSample: Equatable, Sendable {
     public var dropoutDetected: Bool
     public var timestamp: Date
 
+    /// A sample with channel or sample-rate data came from a real buffer; default samples have neither.
+    public var isMeasured: Bool { channelCount != nil || sampleRate != nil }
+
+    /// No audio buffer has arrived for more than two seconds, so the values say nothing about now.
+    public func isStale(at now: Date) -> Bool { now.timeIntervalSince(timestamp) > 2 }
+
     public init(_ values: Values = Values()) {
         peakLevel = min(1, max(0, values.peakLevel))
         averageLevel = min(1, max(0, values.averageLevel))
         externalMicIndicated = values.externalMicIndicated
         clippingFraction = values.clippingFraction.map { min(1, max(0, $0)) }
+        clippedDeliveries = values.clippedDeliveries
         channelCount = values.channelCount.map { max(1, $0) }
         sampleRate = values.sampleRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         baselineLevelEstimate = values.baselineLevelEstimate.map { min(1, max(0, $0)) }
@@ -55,6 +65,8 @@ public enum AudioStatus: String, Equatable, Sendable {
     case hot
     case clipping
     case dropout
+    /// Nothing has been measured yet; this is not a statement about the level.
+    case unavailable
 }
 
 /// User-facing audio evaluation result (German copy for Live).
@@ -105,22 +117,11 @@ public enum PCMLevelMeter {
         let channels: Int
         let bytes: UnsafeRawPointer
     }
+    /// Extracts level and direct clipping evidence from a PCM payload.
     /// - Parameters:
     ///   - bytes: raw interleaved PCM payload
     ///   - format: sample encoding
     ///   - channels: channel count (≥1); levels use max abs across channels per frame, then average over frames
-    /// - Returns: (peak, average) each in 0...1
-    public static func levels(
-        bytes: UnsafeRawPointer,
-        byteCount: Int,
-        format: PCMSampleFormat,
-        channels: Int = 1
-    ) -> (peak: Double, average: Double) {
-        let metrics = metrics(bytes: bytes, byteCount: byteCount, format: format, channels: channels)
-        return (metrics.peak, metrics.average)
-    }
-
-    /// Extracts level and direct clipping evidence from a PCM payload.
     public static func metrics(
         bytes: UnsafeRawPointer,
         byteCount: Int,
@@ -146,17 +147,6 @@ public enum PCMLevelMeter {
     }
 
     /// Convenience for contiguous `[UInt8]` buffers (tests).
-    public static func levels(
-        data: [UInt8],
-        format: PCMSampleFormat,
-        channels: Int = 1
-    ) -> (peak: Double, average: Double) {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return (0, 0) }
-            return levels(bytes: base, byteCount: raw.count, format: format, channels: channels)
-        }
-    }
-
     public static func metrics(
         data: [UInt8],
         format: PCMSampleFormat,
@@ -235,25 +225,38 @@ public struct AudioReadinessEvaluator: Sendable {
 
     public static let `default` = AudioReadinessEvaluator()
 
-    /// Seconds after which a measured sample counts as stale (no new audio buffer).
-    static let staleAfterSeconds: TimeInterval = 2
+    /// Below this level not even room noise arrives, as with an unplugged or muted microphone.
+    static let noSignalMax = 0.001
+    /// From this many clipped deliveries (0.1 s each) within the window on, the level itself is too high.
+    static let blockingClippedDeliveries = 3
 
     public func evaluate(_ sample: AudioLevelSample, at now: Date = Date()) -> AudioGuidance {
-        // A sample with channel/sample-rate data came from a real buffer; default samples have neither.
-        let isMeasured = sample.channelCount != nil || sample.sampleRate != nil
-        if isMeasured, now.timeIntervalSince(sample.timestamp) > Self.staleAfterSeconds {
-            return AudioGuidance(status: .dropout, message: "Seit über 2 s kein neuer Audiopuffer.", actionHint: "Audioroute und Kabel prüfen; eine kurze Aufnahme abhören.", isReady: false)
+        guard sample.isMeasured else {
+            return AudioGuidance(status: .unavailable, message: "Noch kein Audiosignal gemessen.", actionHint: "Mikrofonanschluss prüfen.", isReady: false)
+        }
+        if sample.isStale(at: now) {
+            return AudioGuidance(status: .dropout, message: "Seit über 2 s kein neuer Audiopuffer.", actionHint: "Mikrofonanschluss prüfen.", isReady: false)
         }
         if sample.dropoutDetected {
-            return AudioGuidance(status: .dropout, message: "Zeitstempel-Lücke im Audiosignal erkannt.", actionHint: "Audioroute und Kabel prüfen; eine kurze Aufnahme abhören.", isReady: false)
+            return AudioGuidance(status: .dropout, message: "Zeitstempel-Lücke im Audiosignal erkannt.", actionHint: "Mikrofonanschluss prüfen.", isReady: false)
         }
         if sample.clippingFraction.map({ $0 > 0 }) == true {
-            return AudioGuidance(status: .clipping, message: "Digitale Vollaussteuerung in PCM-Samples erkannt.", actionHint: "Pegel reduzieren und eine kurze Aufnahme abhören.", isReady: false)
+            if let count = sample.clippedDeliveries, count < Self.blockingClippedDeliveries {
+                return AudioGuidance(status: .clipping, message: "Eine einzelne laute Stelle war übersteuert.", actionHint: "Bei Wiederholung den Abstand vergrößern oder den Pegel senken.", isReady: true)
+            }
+            return AudioGuidance(status: .clipping, message: "Digitale Vollaussteuerung in PCM-Samples erkannt.", actionHint: lowerLevelAction(sample), isReady: false)
         }
         return levelGuidance(
             for: max(sample.peakLevel, sample.averageLevel),
             externalMicIndicated: sample.externalMicIndicated
         )
+    }
+
+    /// The built-in microphone has no level control.
+    private func lowerLevelAction(_ sample: AudioLevelSample) -> String {
+        sample.externalMicIndicated
+            ? "Aufnahmepegel am externen Mikrofon senken."
+            : "Gerät weiter von der Schallquelle entfernt aufstellen."
     }
 
     private func levelGuidance(for level: Double, externalMicIndicated: Bool) -> AudioGuidance {
@@ -266,15 +269,15 @@ public struct AudioReadinessEvaluator: Sendable {
 
     private func nonSilentGuidance(for status: LevelStatus, externalMicIndicated: Bool) -> AudioGuidance {
         if status == .low {
-            return AudioGuidance(status: .low, message: "Gemessener Audiopegel liegt unter dem konfigurierten Arbeitsbereich.", actionHint: "Route, Abstand und Gain prüfen; anschließend eine kurze Aufnahme abhören.", isReady: false)
+            return AudioGuidance(status: .low, message: "Gemessener Audiopegel liegt unter dem konfigurierten Arbeitsbereich.", actionHint: externalMicIndicated ? "Mikrofon näher an die Sprechenden rücken." : "Gerät näher an die Sprechenden stellen oder ein externes Mikrofon anschließen.", isReady: false)
         }
         if status == .good {
             return goodGuidance(externalMicIndicated: externalMicIndicated)
         }
         if status == .hot {
-            return AudioGuidance(status: .hot, message: "Audiopegel hoch - Gefahr von Verzerrung bei Lautstärkespitzen.", actionHint: "Gain etwas reduzieren.", isReady: true)
+            return AudioGuidance(status: .hot, message: "Audiopegel hoch, bei lauten Stellen kann er verzerren.", actionHint: externalMicIndicated ? "Aufnahmepegel am externen Mikrofon etwas senken." : "Gerät etwas weiter von der Schallquelle entfernt aufstellen.", isReady: true)
         }
-        return AudioGuidance(status: .hot, message: "Sehr hoher Audiopegel; ohne PCM-Vollaussteuerung ist digitales Clipping nicht belegt.", actionHint: "Gain reduzieren und eine kurze Aufnahme abhören.", isReady: false)
+        return AudioGuidance(status: .hot, message: "Sehr hoher Audiopegel; ohne PCM-Vollaussteuerung ist digitales Clipping nicht belegt.", actionHint: externalMicIndicated ? "Aufnahmepegel am externen Mikrofon senken." : "Gerät weiter von der Schallquelle entfernt aufstellen.", isReady: false)
     }
 
     private func levelStatus(for level: Double) -> LevelStatus {
@@ -286,15 +289,15 @@ public struct AudioReadinessEvaluator: Sendable {
 
     private func silentGuidance(externalMicIndicated: Bool) -> AudioGuidance {
         let action = externalMicIndicated
-            ? "Pegel am externen Mikrofon / Interface prüfen."
-            : "Mikrofonroute prüfen und eine kurze Aufnahme abhören."
+            ? "Aufnahmepegel am externen Mikrofon prüfen."
+            : "Mikrofon mit einer kurzen Probeaufnahme prüfen."
         return AudioGuidance(status: .silent, message: "Sehr niedriger gemessener Audiopegel.", actionHint: action, isReady: false)
     }
 
     private func goodGuidance(externalMicIndicated: Bool) -> AudioGuidance {
         let message = externalMicIndicated
             ? "Audiopegel im konfigurierten Arbeitsbereich."
-            : "Audiopegel im konfigurierten Arbeitsbereich. Internes Mikrofon aktiv - externes Audio bleibt empfehlenswert."
+            : "Audiopegel im konfigurierten Arbeitsbereich. Das interne Mikrofon ist aktiv, ein externes bleibt empfehlenswert."
         return AudioGuidance(status: .good, message: message, actionHint: "Die Verständlichkeit wird nicht gemessen; eine kurze Aufnahme abhören.", isReady: true)
     }
 

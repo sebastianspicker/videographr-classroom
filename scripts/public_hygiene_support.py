@@ -32,7 +32,11 @@ def _hidden_source_files(
             continue
         if path.name in OS_METADATA_NAMES or path.name.startswith("._"):
             continue
-        relative = path.relative_to(root).as_posix()
+        relative_path = path.relative_to(root)
+        # Xcode keeps personal state in these folders; Git ignores them.
+        if "xcuserdata" in relative_path.parts:
+            continue
+        relative = relative_path.as_posix()
         if relative not in candidates:
             issues.append(f"public source/doc is hidden by ignore rules: {relative}")
     return issues

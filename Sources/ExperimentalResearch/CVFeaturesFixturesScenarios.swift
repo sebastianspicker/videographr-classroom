@@ -1,3 +1,5 @@
+// Synthetic frames for tests and the Simulator; not part of the app on a device.
+#if DEBUG || targetEnvironment(simulator)
 import Foundation
 import GuidanceEngine
 
@@ -23,7 +25,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.4
             values.personClusteredness = 0.22
             values.estimatedClusterCount = 3
-            values.faceScaleScore = 0.35
             values.boardTextDensity = 0.05
             values.analysisSucceeded = true
         }
@@ -50,7 +51,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.28
             values.personClusteredness = 0.3
             values.estimatedClusterCount = 1
-            values.faceScaleScore = 0.48
             values.boardTextDensity = 0.1
             values.analysisSucceeded = true
         }
@@ -77,7 +77,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.25
             values.personClusteredness = 0.2
             values.estimatedClusterCount = 4
-            values.faceScaleScore = 0.35
             values.boardTextDensity = 0.08
             values.analysisSucceeded = true
         }
@@ -105,9 +104,9 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.04
             values.personClusteredness = 0.95
             values.estimatedClusterCount = 1
-            values.faceScaleScore = 0.6
             values.boardTextDensity = 0.7
             values.analysisSucceeded = true
         }
     }
 }
+#endif

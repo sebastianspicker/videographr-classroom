@@ -5,12 +5,12 @@ import GuidanceEngine
 
 /// Publishes device attitude + motion stability metrics for the guidance engine.
 ///
-/// Uses CoreMotion device motion when available; on Simulator emits stable synthetic
-/// pitch/roll so Live guidance still exercises the pure orientation path.
+/// Uses CoreMotion device motion. Both values are nil whenever nothing is measured, so that a
+/// missing sensor never reads as a level, steady camera. Only the Simulator gets synthetic values.
 @MainActor
 final class MotionService: ObservableObject {
-    @Published private(set) var orientation = OrientationSample(pitchDegrees: 0, rollDegrees: 0, yawDegrees: 0)
-    @Published private(set) var motionMetrics = MotionMetrics.stable
+    @Published private(set) var orientation: OrientationSample?
+    private(set) var motionMetrics: MotionMetrics?
 
     private let manager = CMMotionManager()
     private let queue = OperationQueue()
@@ -24,8 +24,11 @@ final class MotionService: ObservableObject {
         generation &+= 1
         let activeGeneration = generation
         tracker.reset()
+        clear()
         guard manager.isDeviceMotionAvailable else {
+#if targetEnvironment(simulator)
             startSyntheticMotion()
+#endif
             return
         }
         manager.deviceMotionUpdateInterval = 1.0 / 15.0
@@ -38,9 +41,16 @@ final class MotionService: ObservableObject {
         }
     }
 
+#if targetEnvironment(simulator)
     private func startSyntheticMotion() {
-        orientation = OrientationSample(pitchDegrees: 3, rollDegrees: 1, yawDegrees: 0)
         motionMetrics = .stable
+        orientation = OrientationSample(pitchDegrees: 3, rollDegrees: 1, yawDegrees: 0)
+    }
+#endif
+
+    private func clear() {
+        motionMetrics = nil
+        orientation = nil
     }
 
     private nonisolated func handleUnavailableMotion(_ error: Error?, generation: Int) {
@@ -48,6 +58,7 @@ final class MotionService: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, self.generation == generation else { return }
             self.manager.stopDeviceMotionUpdates()
+            self.clear()
         }
     }
 
@@ -77,16 +88,8 @@ final class MotionService: ObservableObject {
         generation: Int
     ) {
         guard self.generation == generation else { return }
-        var metrics = tracker.update(orientation: sample, at: sampleTime)
-        let blended = max(metrics.angularSpeedDegreesPerSecond, gyroMagnitude * 0.85)
-        let smoothed = 0.35 * blended + 0.65 * metrics.smoothedAngularSpeed
-        metrics = MotionMetrics(
-            angularSpeedDegreesPerSecond: blended,
-            isStable: smoothed <= GuidanceConfig.default.maxSmoothedAngularSpeed,
-            smoothedAngularSpeed: smoothed
-        )
+        motionMetrics = tracker.update(orientation: sample, at: sampleTime, gyroDegreesPerSecond: gyroMagnitude)
         orientation = sample
-        motionMetrics = metrics
     }
 
     /// Stop hardware updates and reset the stability tracker.
@@ -94,5 +97,6 @@ final class MotionService: ObservableObject {
         generation &+= 1
         manager.stopDeviceMotionUpdates()
         tracker.reset()
+        clear()
     }
 }

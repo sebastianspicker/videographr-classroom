@@ -21,7 +21,7 @@ public enum CVFeatureFusion {
         return min(1, max(0, raw))
     }
 
-    /// Effective board score for placement (max of heuristic and multi-cue CV when CV ok).
+    /// Board score for experimental layout rules (max of heuristic and multi-cue CV when CV ok).
     public static func effectiveBoardScore(frame: FrameMetrics, cv: CVFeatures) -> Double {
         if cv.analysisSucceeded && (cv.boardConfidence > 0 || cv.multiCueBoardQuality > 0) {
             return max(frame.boardRegionScore, multiCueBoardQuality(from: cv))
@@ -29,14 +29,17 @@ public enum CVFeatureFusion {
         return frame.boardRegionScore
     }
 
-    static func effectiveBoardCenter(frame: FrameMetrics, cv: CVFeatures) -> (x: Double, y: Double) {
-        if cv.analysisSucceeded, let rect = cv.boardRect, multiCueBoardQuality(from: cv) >= 0.40 {
-            return (rect.centerX, rect.centerY)
-        }
-        if cv.analysisSucceeded, let rect = cv.boardRect, cv.boardConfidence >= 0.45 {
-            return (rect.centerX, rect.centerY)
-        }
-        return (frame.boardCenterX, frame.boardCenterY)
+    /// Board score from image recognition alone. A bright or dark middle is no writing surface.
+    static func recognisedBoardScore(_ cv: CVFeatures) -> Double {
+        cv.analysisSucceeded ? max(cv.boardConfidence, multiCueBoardQuality(from: cv)) : 0
+    }
+
+    /// Center of the CV board rectangle, only when it passes the confidence gate.
+    /// Luminance alone cannot locate a board, so there is no heuristic fallback.
+    static func acceptedBoardCenter(cv: CVFeatures) -> (x: Double, y: Double)? {
+        guard cv.analysisSucceeded, let rect = cv.boardRect else { return nil }
+        guard multiCueBoardQuality(from: cv) >= 0.40 || cv.boardConfidence >= 0.45 else { return nil }
+        return (rect.centerX, rect.centerY)
     }
 
     /// Spatial usefulness of actors for teaching–learning capture (not mere count).
@@ -115,8 +118,9 @@ public enum CVFeatureFusion {
     }
 
     /// Aspect quality for a candidate board rectangle (classroom boards are typically wide).
-    public static func boardAspectQuality(for rect: ImageNormalizedRect) -> Double {
-        let ar = rect.aspectRatio
+    /// `frameAspect` is the frame's pixel width/height; normalized rects alone distort the proportion by it.
+    public static func boardAspectQuality(for rect: ImageNormalizedRect, frameAspect: Double = 1) -> Double {
+        let ar = rect.aspectRatio * frameAspect
         let bands: [(upper: Double, score: (Double) -> Double)] = [
             (0.6, { max(0, $0 / 0.6 * 0.25) }),
             (1.0, { 0.25 + ($0 - 0.6) / 0.4 * 0.35 }),

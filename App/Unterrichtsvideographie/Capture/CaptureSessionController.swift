@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import GuidanceEngine
 import QuartzCore
@@ -12,7 +13,7 @@ final class CaptureSessionController: NSObject {
     enum CaptureRuntimeEvent: Sendable {
         case sessionStarted(Int)
         case sessionStopped(Int)
-        case configuration(Int, videoConfiguration: String, audioRoute: String)
+        case configuration(Int, videoConfiguration: String, audioRoute: String, audioInput: CaptureAudioInput? = nil)
         case fallback(Int, String)
         case frame(Int, LiveFrameAnalysis)
         case audio(Int, AudioLevelSample)
@@ -23,12 +24,14 @@ final class CaptureSessionController: NSObject {
     enum CaptureTransactionEvent: Sendable {
         case recordingBegan(RecordingTransaction)
         case recordingFinalizing(RecordingTransaction)
+        /// The file ended without a stop request, or with an error after one.
+        case recordingEndedUnexpectedly(RecordingTransaction, TakeEndReason, detail: String?)
         case recordingFinished(RecordingTransaction, URL)
         case recordingRollbackCompleted(RecordingTransaction, String?)
         case recordingFailed(RecordingTransaction, String)
         /// Written media whose securing or verification failed; it is kept staged, never deleted.
         case recordingKeptUnverified(RecordingTransaction, String)
-        case recordingStopRequested(RecordingTransaction, String)
+        case recordingStopRequested(RecordingTransaction, TakeEndReason)
     }
 
     let session = AVCaptureSession()
@@ -58,6 +61,12 @@ final class CaptureSessionController: NSObject {
     var minimumObservedAudioAverage: Double?
     var expectedNextAudioPresentationTime: CMTime?
     var capacityMonitor: DispatchSourceTimer?
+    var audioInputIDs: Set<String>?
+    /// Gravity based, so it also works while the system rotation lock is on.
+    var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    var rotationObservation: AnyCancellable?
+    var rotation = CaptureRotation()
+    var cameraIsReleased = false
 
     struct Recording {
         let transaction: RecordingTransaction
@@ -85,15 +94,12 @@ final class CaptureSessionController: NSObject {
 
     struct StartRequest {
         let generation: Int
-        let teachingSituation: TeachingSituationID
-        let rotationAngle: CGFloat
     }
 
-    func prepareVision(for situation: TeachingSituationID, generation: Int) {
+    func prepareVision(generation: Int) {
         videoQueue.async(execute: DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.videoGeneration = generation
-            self.sampler.configureVision(for: situation)
             self.sampler.resetVisionTemporalState()
         })
     }
@@ -102,17 +108,21 @@ final class CaptureSessionController: NSObject {
         videoQueue.async(execute: DispatchWorkItem { [weak self] in self?.sampler.resetVisionTemporalState() })
     }
 
-    func start(generation: Int, teachingSituation: TeachingSituationID, rotationAngle: CGFloat) {
+    /// Runs often enough for research windows in an experimental take, and slower in any other take.
+    func setVisionPace(isRecordingInStandardMode: Bool) {
+        videoQueue.async(execute: DispatchWorkItem { [weak self] in
+            self?.sampler.setVisionPace(isRecordingInStandardMode: isRecordingInStandardMode)
+        })
+    }
+
+    func start(generation: Int) {
         sessionQueue.async(execute: DispatchWorkItem { [weak self] in
             guard let self else { return }
+            self.cameraIsReleased = false
             if self.recording != nil {
                 self.isActive = true
                 self.activeGeneration = generation
-                self.queuedStart = StartRequest(
-                    generation: generation,
-                    teachingSituation: teachingSituation,
-                    rotationAngle: rotationAngle
-                )
+                self.queuedStart = StartRequest(generation: generation)
                 return
             }
             self.activeGeneration = generation
@@ -127,15 +137,11 @@ final class CaptureSessionController: NSObject {
                 self?.minimumObservedAudioAverage = nil
                 self?.expectedNextAudioPresentationTime = nil
             })
-            self.configureSession(
-                generation: generation,
-                teachingSituation: teachingSituation,
-                rotationAngle: rotationAngle
-            )
+            self.configureSession(generation: generation)
         })
     }
 
-    func stopAfterRecordingFinalizes() {
+    func stopAfterRecordingFinalizes(reason: TakeEndReason) {
         sessionQueue.async(execute: DispatchWorkItem { [weak self] in
             guard let self else { return }
             let stoppingGeneration = self.activeGeneration
@@ -154,15 +160,33 @@ final class CaptureSessionController: NSObject {
             if self.recording != nil {
                 self.pendingStop = true
                 if let recording = self.recording {
-                    self.requestStopOnSessionQueue(
-                        transaction: recording.transaction,
-                        reason: "Live-Aufnahme wird beendet."
-                    )
+                    self.requestStopOnSessionQueue(transaction: recording.transaction, reason: reason)
                 }
             } else {
                 self.stopSession(generation: stoppingGeneration)
             }
         })
+    }
+
+    /// Gives the camera up for good. AVFoundation restarts an interrupted session on its own once the
+    /// interruption is over: welcome while the operator waits for the preview, but not after that.
+    func releaseCamera() {
+        sessionQueue.async(execute: DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.cameraIsReleased = true
+            guard self.recording == nil, !self.isActive, self.session.isInterrupted else { return }
+            self.session.stopRunning()
+        })
+    }
+
+    /// Answers once every stop requested before this call has been carried out, or with `false`
+    /// when that takes longer than `timeout`.
+    func whenStopped(timeout: TimeInterval, _ answer: @escaping @Sendable (Bool) -> Void) {
+        let once = SingleAnswer(answer)
+        sessionQueue.async(execute: DispatchWorkItem { [weak self] in
+            once.give(self?.session.isRunning != true)
+        })
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { once.give(false) }
     }
 
     func startRecording(_ request: RecordingStartRequest) {
@@ -172,9 +196,11 @@ final class CaptureSessionController: NSObject {
                   self.activeGeneration == request.transaction.generation,
                   self.recording == nil,
                   self.session.isRunning,
-                  let movieOutput = self.movieOutput
+                  let movieOutput = self.movieOutput,
+                  // AVFoundation raises an exception for a start without an active connection.
+                  movieOutput.connection(with: .video)?.isActive == true
             else {
-                self?.emitTransaction(.recordingFailed(request.transaction, "Capture-Session nicht bereit."))
+                self?.emitTransaction(.recordingFailed(request.transaction, "Die Kamera war noch nicht bereit."))
                 return
             }
 
@@ -188,18 +214,19 @@ final class CaptureSessionController: NSObject {
                 stopRequested: false,
                 finalizing: false
             )
+            self.rotation.takeStarted()
             movieOutput.startRecording(to: request.stagedURL, recordingDelegate: self)
         })
     }
 
     /// The one idempotent recording-stop request path. It emits at most one lifecycle event.
-    func requestStop(transaction: RecordingTransaction, reason: String) {
+    func requestStop(transaction: RecordingTransaction, reason: TakeEndReason) {
         sessionQueue.async(execute: DispatchWorkItem { [weak self] in
             self?.requestStopOnSessionQueue(transaction: transaction, reason: reason)
         })
     }
 
-    func requestStopOnSessionQueue(transaction: RecordingTransaction, reason: String) {
+    func requestStopOnSessionQueue(transaction: RecordingTransaction, reason: TakeEndReason) {
         guard var recording = recording, recording.transaction == transaction, !recording.stopRequested else { return }
         recording.stopRequested = true
         self.recording = recording
@@ -222,7 +249,8 @@ final class CaptureSessionController: NSObject {
                 return
             }
             do {
-                try FileManager.default.removeItem(at: promotedURL)
+                // After a withdrawal the store may have deleted it already.
+                if FileManager.default.fileExists(atPath: promotedURL.path) { try FileManager.default.removeItem(at: promotedURL) }
                 self.promotedArtifacts.confirm(transaction)
                 self.emitTransaction(.recordingRollbackCompleted(transaction, nil))
             } catch {
@@ -241,10 +269,14 @@ final class CaptureSessionController: NSObject {
 
     func updateVideoRotation(angle: CGFloat) {
         sessionQueue.async(execute: DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.setRotation(angle, for: self.videoOutput?.connection(with: .video))
-            self.setRotation(angle, for: self.movieOutput?.connection(with: .video))
+            guard let self, let angle = self.rotation.deviceTurned(to: angle) else { return }
+            self.applyRotation(angle)
         })
+    }
+
+    func applyRotation(_ angle: CGFloat) {
+        setRotation(angle, for: videoOutput?.connection(with: .video))
+        setRotation(angle, for: movieOutput?.connection(with: .video))
     }
 
     func refreshAudioRouteCache() {
@@ -254,11 +286,18 @@ final class CaptureSessionController: NSObject {
     }
 
     func cacheCurrentAudioRouteOnSessionQueue() {
-        let external = AVAudioSession.sharedInstance().currentRoute.inputs.contains {
-            $0.portType == .headsetMic || $0.portType == .usbAudio || $0.portType == .bluetoothHFP
-        }
+        let inputs = AVAudioSession.sharedInstance().currentRoute.inputs
+        let external = CaptureCapacity.isExternalInput(portTypeRawValues: inputs.map(\.portType.rawValue))
+        let inputIDs = Set(inputs.map(\.uid))
+        let microphoneChanged = audioInputIDs.map { $0 != inputIDs } ?? false
+        audioInputIDs = inputIDs
         audioQueue.async(execute: DispatchWorkItem { [weak self] in
             self?.audioUsesExternalMicrophone = external
+            guard microphoneChanged else { return }
+            // The lowest level and the expected timestamp belong to the previous microphone.
+            self?.latestAudio = nil
+            self?.minimumObservedAudioAverage = nil
+            self?.expectedNextAudioPresentationTime = nil
         })
     }
 
@@ -275,11 +314,7 @@ final class CaptureSessionController: NSObject {
 
     func stopSession(generation: Int?) {
         guard let generation else { return }
-        guard session.isRunning else {
-            emitRuntime(.sessionStopped(generation))
-            return
-        }
-        session.stopRunning()
+        if session.isRunning || (cameraIsReleased && session.isInterrupted) { session.stopRunning() }
         emitRuntime(.sessionStopped(generation))
     }
 
@@ -288,11 +323,38 @@ final class CaptureSessionController: NSObject {
         connection.videoRotationAngle = angle
     }
 
+    /// The microphone the application's audio session currently listens to.
+    static func currentAudioInput() -> CaptureAudioInput? {
+        AVAudioSession.sharedInstance().currentRoute.inputs.first.map {
+            CaptureAudioInput(
+                portType: $0.portType.rawValue,
+                portID: $0.uid,
+                dataSourceID: $0.selectedDataSource?.dataSourceID.stringValue
+            )
+        }
+    }
+
     func emitRuntime(_ event: CaptureRuntimeEvent) {
         runtimeEventSink?(event)
     }
 
     func emitTransaction(_ event: CaptureTransactionEvent) {
         transactionEventSink?(event)
+    }
+}
+
+/// Passes on the first of several competing answers.
+private final class SingleAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answer: (@Sendable (Bool) -> Void)?
+
+    init(_ answer: @escaping @Sendable (Bool) -> Void) { self.answer = answer }
+
+    func give(_ value: Bool) {
+        let pending = lock.withLock {
+            defer { answer = nil }
+            return answer
+        }
+        pending?(value)
     }
 }

@@ -6,7 +6,9 @@ import Glibc
 #endif
 
 extension SessionStore {
+    /// Nil only when the file does not exist; every other attribute failure throws.
     func fileType(at url: URL) throws -> FileAttributeType? {
+        try fileAttributeHook?(url)
         do {
             return try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
         } catch {
@@ -38,11 +40,11 @@ extension SessionStore {
     }
 
     func safeErrorDescription(_ error: Error) -> String {
-        let error = error as NSError
-        if error.domain == NSCocoaErrorDomain {
-            return "Session file could not be read or decoded (Cocoa error \(error.code))."
-        }
-        return "Session file could not be decoded."
+        if let error = error as? SessionStoreError, let description = error.errorDescription { return description }
+        if let error = error as? NewerSessionVersion, let description = error.errorDescription { return description }
+        if error is DecodingError { return "Die Sitzungsdatei ist beschädigt oder hat ein unbekanntes Format." }
+        // System descriptions can contain paths, so only the code is shown.
+        return "Die Sitzungsdatei konnte nicht gelesen werden (Fehlercode \((error as NSError).code))."
     }
 
     /// Commits metadata content and its local policy as one observable operation.
@@ -109,7 +111,9 @@ extension SessionStore {
 
     func validatedPersistedSession(at url: URL, expectedID: UUID) throws -> CaptureSession {
         if try isSymbolicLink(url) { throw SessionStoreError.sessionMetadataIsSymbolicLink }
-        let persisted = try decoder.decode(CaptureSession.self, from: Data(contentsOf: url))
+        // Reads back what is really on disk, also at startup: only this proves that the rewritten
+        // session can be loaded again before its previous bytes are given up.
+        let persisted = try decodedSession(from: Data(contentsOf: url), at: url)
         try validateSessionOwnership(persisted, expectedID: expectedID)
         return persisted
     }

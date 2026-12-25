@@ -19,74 +19,37 @@ public struct OrientationSample: Equatable, Sendable {
 /// Aggregated metrics extracted from a live (or synthetic) video frame.
 /// All normalized scores are in 0...1 unless noted.
 public struct FrameMetrics: Equatable, Sendable {
-    public struct Values: Equatable, Sendable {
-        public var averageLuminance = 0.5
-        public var topBandLuminance = 0.5
-        public var bottomBandLuminance = 0.5
-        public var leftBandLuminance = 0.5
-        public var rightBandLuminance = 0.5
-        public var boardRegionScore = 0.0
-        public var boardCenterY = 0.45
-        public var boardCenterX = 0.5
-        public var ceilingFraction = 0.15
-        public var floorFraction = 0.12
-        public var backlightScore = 0.0
-        public var horizontalBrightnessImbalance = 0.0
-        public var emptyEdgeFraction = 0.1
-        public var globalContrast = 0.35
-        public var midBandVariance = 0.02
-        public var edgeEnergy = 0.08
-        public var clippedHighlightFraction = 0.02
-        public var clippedShadowFraction = 0.02
-        public var brightnessCenterY = 0.5
+    public typealias Values = FrameMetrics
 
-        public init() {}
-    }
-
-    public var averageLuminance: Double
-    public var topBandLuminance: Double
-    public var bottomBandLuminance: Double
-    public var leftBandLuminance: Double
-    public var rightBandLuminance: Double
-    public var boardRegionScore: Double
-    public var boardCenterY: Double
-    public var boardCenterX: Double
-    public var ceilingFraction: Double
-    public var floorFraction: Double
-    public var backlightScore: Double
-    public var horizontalBrightnessImbalance: Double
+    public var averageLuminance = 0.5
+    public var topBandLuminance = 0.5
+    public var bottomBandLuminance = 0.5
+    public var leftBandLuminance = 0.5
+    public var rightBandLuminance = 0.5
+    public var boardRegionScore = 0.0
+    /// Share of very bright pixels in the top fifth of the image; not a detection of a ceiling.
+    public var ceilingFraction = 0.15
+    /// Share of dark pixels in the bottom fifth of the image; not a detection of a floor.
+    public var floorFraction = 0.12
+    public var backlightScore = 0.0
+    public var horizontalBrightnessImbalance = 0.0
     /// Edge-region brightness distance from mid-tone (0...1); not a detection of empty image areas.
-    public var emptyEdgeFraction: Double
-    /// Global contrast (max − min luminance proxy via percentile-like range).
-    public var globalContrast: Double
+    public var emptyEdgeFraction = 0.1
+    /// Global contrast (95th minus 5th luminance percentile).
+    public var globalContrast = 0.35
     /// Variance of mid-band luminance (structure / texture in interaction zone).
-    public var midBandVariance: Double
+    public var midBandVariance = 0.02
     /// Horizontal edge energy (simple gradient magnitude mean) - board edges / desks.
-    public var edgeEnergy: Double
+    public var edgeEnergy = 0.08
     /// Fraction of pixels near white (highlight clipping risk).
-    public var clippedHighlightFraction: Double
+    public var clippedHighlightFraction = 0.02
     /// Fraction of pixels near black (shadow crushing).
-    public var clippedShadowFraction: Double
-    /// Vertical center of mass of brightness (0 top … 1 bottom).
-    public var brightnessCenterY: Double
+    public var clippedShadowFraction = 0.02
 
-    public init(_ values: Values = Values()) {
-        (averageLuminance, topBandLuminance) = (values.averageLuminance, values.topBandLuminance)
-        (bottomBandLuminance, leftBandLuminance) = (values.bottomBandLuminance, values.leftBandLuminance)
-        (rightBandLuminance, boardRegionScore) = (values.rightBandLuminance, values.boardRegionScore)
-        (boardCenterY, boardCenterX) = (values.boardCenterY, values.boardCenterX)
-        (ceilingFraction, floorFraction) = (values.ceilingFraction, values.floorFraction)
-        (backlightScore, horizontalBrightnessImbalance) = (
-            values.backlightScore,
-            values.horizontalBrightnessImbalance
-        )
-        (emptyEdgeFraction, globalContrast) = (values.emptyEdgeFraction, values.globalContrast)
-        (midBandVariance, edgeEnergy) = (values.midBandVariance, values.edgeEnergy)
-        (clippedHighlightFraction, clippedShadowFraction) = (
-            values.clippedHighlightFraction,
-            values.clippedShadowFraction
-        )
-        brightnessCenterY = values.brightnessCenterY
+    public init() {}
+
+    public init(_ values: Values) {
+        self = values
     }
 }
 
@@ -111,6 +74,7 @@ public enum GuidanceCategory: String, Sendable, CaseIterable {
     case interaction
     case motion
     case people
+    case audio
 }
 
 public struct GuidanceTip: Equatable, Identifiable, Sendable {
@@ -139,79 +103,43 @@ public struct GuidanceTip: Equatable, Identifiable, Sendable {
 
 /// Full live understanding input: orientation + frame metrics + optional CV + motion.
 public struct GuidanceInput: Equatable, Sendable {
-    public struct Values: Equatable, Sendable {
-        public var orientation: OrientationSample
-        public var frame: FrameMetrics
-        public var cv = CVFeatures.empty
-        public var motion = MotionMetrics.stable
-
-        public init(orientation: OrientationSample, frame: FrameMetrics) {
-            self.orientation = orientation
-            self.frame = frame
-        }
-    }
+    public typealias Values = GuidanceInput
 
     public var orientation: OrientationSample
     public var frame: FrameMetrics
-    public var cv: CVFeatures
-    public var motion: MotionMetrics
+    public var cv = CVFeatures.empty
+    public var motion = MotionMetrics.stable
+    /// False when the device delivers no attitude data; orientation and motion are then not evaluated.
+    public var motionAvailable = true
+
+    public init(orientation: OrientationSample, frame: FrameMetrics) {
+        self.orientation = orientation
+        self.frame = frame
+    }
 
     public init(_ values: Values) {
-        (orientation, frame) = (values.orientation, values.frame)
-        (cv, motion) = (values.cv, values.motion)
+        self = values
     }
 }
 
 public struct GuidanceResult: Equatable, Sendable {
-    public struct Values: Equatable, Sendable {
-        public var tips: [GuidanceTip]
-        public var placement: PlacementAssessment
-        public var observability = CaptureObservabilityAssessment(dimensions: [])
-
-        public init(tips: [GuidanceTip], placement: PlacementAssessment) {
-            self.tips = tips
-            self.placement = placement
-        }
-    }
-
     public var tips: [GuidanceTip]
-    public var overallSeverity: GuidanceSeverity
-    public var isReadyToRecord: Bool
-    public var placement: PlacementAssessment
     /// Direct capture measurements, never pedagogical or research conclusions.
     public var observability: CaptureObservabilityAssessment
 
-    public init(_ values: Values) {
-        tips = values.tips.sorted {
+    public init(
+        tips: [GuidanceTip],
+        observability: CaptureObservabilityAssessment = CaptureObservabilityAssessment(dimensions: [])
+    ) {
+        self.tips = tips.sorted {
             $0.severity == $1.severity ? $0.id < $1.id : $0.severity > $1.severity
         }
-        overallSeverity = tips.map(\.severity).max() ?? .ok
-        placement = values.placement
-        isReadyToRecord = Self.isReady(values)
-        observability = values.observability
+        self.observability = observability
     }
+}
 
-    private static func isReady(_ values: Values) -> Bool {
-        guard tipsPermitRecording(values.tips) else { return false }
-        return values.placement.quality == .directSignalsPass
-    }
-
-    private static func tipsPermitRecording(_ tips: [GuidanceTip]) -> Bool {
-        let hasCritical = tips.contains { $0.severity == .critical }
-        let warningCount = tips.filter { $0.severity == .warning }.count
-        return !hasCritical && warningCount <= 1
-    }
-
-    /// Convenience for tests that only care about tips.
-    public init(tips: [GuidanceTip]) {
-        let placeholder = PlacementAssessment(
-            quality: tips.contains(where: { $0.severity == .critical }) ? .defective
-                : (tips.contains(where: { $0.severity == .warning }) ? .needsAdjustment : .directSignalsPass),
-            score: tips.contains(where: { $0.severity == .critical }) ? 0.3
-                : (tips.contains(where: { $0.severity == .warning }) ? 0.7 : 0.95),
-            summaryDE: "Abgeleitet aus Tipps.",
-            dimensions: []
-        )
-        self.init(Values(tips: tips, placement: placeholder))
-    }
+/// Whole-percent text for a 0...1 measure; a non-finite or absurd value reads as unavailable instead of trapping.
+public func percentText(_ value: Double) -> String {
+    guard value.isFinite, abs(value) <= 1_000 else { return "– %" }
+    return "\(Int((value * 100).rounded())) %"
 }

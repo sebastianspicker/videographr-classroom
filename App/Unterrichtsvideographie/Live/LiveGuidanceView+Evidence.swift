@@ -3,374 +3,253 @@ import ExperimentalResearch
 import GuidanceEngine
 import SessionCore
 
+/// Everything behind the short rows of the main screen. It starts nothing and repeats no headline.
 extension LiveGuidanceView {
-    func liveGuidanceEvidencePane(
-        maximumDimensions: Int? = nil,
-        prioritizedDimensionID: String? = nil
-    ) -> some View {
-        var orderedDimensions = liveStore.guidance.observability.dimensions
-        if let prioritizedDimensionID,
-           let index = orderedDimensions.firstIndex(where: { $0.id == prioritizedDimensionID }) {
-            orderedDimensions.insert(orderedDimensions.remove(at: index), at: 0)
-        }
-        let dimensions = maximumDimensions.map {
-            Array(orderedDimensions.prefix($0))
-        } ?? orderedDimensions
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-            if appStore.session.operatingMode == .experimentalResearch,
-               appStore.session.hasUsableExperimentalProtocol {
-                HypothesisBlock(title: "Experimenteller Forschungsmodus · nicht validiert") {
-                    Text("Regelhypothesen sind von Aufnahmesignalen getrennt und beeinflussen weder Bereitschaft noch Reflexionsfragen.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Room.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.bottom, Space.l)
-            }
-
-            instrumentSection(
-                liveStore.isRecording ? "Direkte Signale während der Aufnahme" : "Direkte Signale vor der Aufnahme",
-                detail: "Direkte Signale"
-            ) {
-                Text(liveStore.isRecording ? "Aufnahme läuft" : (readiness.canRecord ? "Bereit zur Aufnahme" : "Aufnahme prüfen"))
-                    .font(Typeface.body.weight(.semibold))
-                    .foregroundStyle(Room.primary)
-                    .accessibilityIdentifier("live.recordingState")
-                    .accessibilityValue(recordingStateAccessibilityValue)
-                ForEach(dimensions) { dimension in
-                    Rule()
-                    HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                        Image(systemName: observabilityIcon(dimension.status))
-                            .font(.footnote.weight(.semibold))
-                            .imageScale(.small)
-                            .foregroundStyle(observabilityColor(dimension.status))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(dimension.labelDE)
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(Room.primary)
-                                Spacer(minLength: Space.s)
-                                Text(observabilityStatusLabel(dimension.status))
-                                    .font(Typeface.labelSmall)
-                                    .foregroundStyle(observabilityColor(dimension.status))
-                            }
-                                .accessibilityIdentifier("live.observability.\(dimension.id)")
-                            Text(dimension.detailDE)
-                                .font(Typeface.captionSmall)
-                                .foregroundStyle(Room.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text(observabilityValue(dimension))
-                            .font(Typeface.valueSmall)
-                            .monospacedDigit()
-                            .foregroundStyle(Room.instrument)
-                    }
-                }
-                Text("Diese Werte beschreiben Aufnahmebedingungen, nicht Unterrichtsqualität.")
-                    .font(Typeface.captionSmall)
-                    .foregroundStyle(Room.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            recordingControls
-            liveTips
-            audioControls
-            deviceAndFormat
+    @ViewBuilder
+    var detailsContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if stage == .idle { openPoints }
+            observabilitySection
+            audioSection
+            hintsSection
+            deviceSection
+            consentSection
             experimentalHypotheses
-            }
-            .padding(.horizontal, Space.xl)
-            .padding(.vertical, Space.l)
         }
-        .scrollDismissesKeyboard(.immediately)
         .accessibilityIdentifier("live.guidanceList")
     }
 
-    func instrumentSection<Content: View>(
-        _ title: String,
-        detail: String? = nil,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
+    private func section(_ title: String, note: String? = nil, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(Typeface.heading)
+                .foregroundStyle(Ink.primary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.bottom, Space.s)
             Rule()
-            VStack(alignment: .leading, spacing: Space.m) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                    FormLabel(title)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    if let detail {
-                        Text(detail)
-                            .font(Typeface.labelSmall)
-                            .foregroundStyle(Room.tertiary)
+            content()
+            if let note {
+                Text(note)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Ink.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.s)
+            }
+        }
+        .padding(.bottom, Space.xxl)
+    }
+
+    @ViewBuilder
+    private var openPoints: some View {
+        let reasons = signals.filter { $0.weight == .urgent }
+        if !reasons.isEmpty {
+            section("Vor dem Start offen") {
+                ForEach(reasons) { signal in
+                    CaptureSignalRow(signal: signal, inset: 0) { action in
+                        // One sheet at a time: the next one replaces this one.
+                        sheet = nil
+                        perform(action)
                     }
                 }
-                content()
-            }
-            .padding(.top, Space.l)
-            .padding(.bottom, Space.xl)
-        }
-    }
-
-    func observabilityStatusLabel(_ status: CaptureObservabilityDimension.Status) -> String {
-        switch status {
-        case .pass: "Stabil"
-        case .warn: "Prüfen"
-        case .fail: "Nicht bereit"
-        case .unavailable: "Nicht verfügbar"
-        }
-    }
-
-    private var recordingControls: some View {
-        instrumentSection("Kontinuierliche Aufnahme") {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(appStore.session.title)
-                    .font(Typeface.heading)
-                    .foregroundStyle(Room.primary)
-                    .accessibilityIdentifier("live.recordingControls")
-                Text("geplant \(appStore.session.plannedDurationMinutes) Min.")
-                    .font(Typeface.valueSmall)
-                    .foregroundStyle(Room.secondary)
-            }
-            readinessWarnings
-            overrideControls
-            auditPseudonym
-            recordButtons
-            captureRecoveryControls
-        }
-    }
-
-    @ViewBuilder
-    private var readinessWarnings: some View {
-        if !readiness.blockers.isEmpty && !liveStore.isRecording {
-            ForEach(readiness.blockers) { blocker in
-                StatusMark(blocker.messageDE, kind: .fault)
             }
         }
-        if liveStore.runtimeStatus.hasResourceWarning && !liveStore.isRecording {
-            StatusMark(
-                "Geräteressource warnt: Akku \(liveStore.runtimeStatus.batteryPercent.map { "\($0)%" } ?? "-"), Temperatur \(liveStore.runtimeStatus.thermalState)",
-                kind: .attention
-            )
-        }
-        if !liveStore.runtimeStatus.spokenAudioCheckCompleted && !liveStore.isRecording {
-            StatusMark("Sprechprobe wurde noch nicht vollständig abgehört.", kind: .attention)
-        }
     }
 
-    @ViewBuilder
-    private var overrideControls: some View {
-        if !liveStore.isRecording && readiness.canOverrideQualityWarnings && requiresOverride {
-            Toggle("Trotz technischer Warnungen aufnehmen", isOn: $forceRecord)
-                .toggleStyle(InkCheckboxStyle())
-                .accessibilityIdentifier("live.forceOverride")
-            if forceRecord {
-                LedgerField("Begründung") {
-                    TextField("Begründung für Override", text: $overrideReason, axis: .vertical)
-                        .lineLimit(2...4)
-                        .writingLine()
-                        .accessibilityIdentifier("live.overrideReason")
+    // MARK: Measurements
+
+    private var observabilitySection: some View {
+        section("Bild und Lage", note: "Die Werte beschreiben Aufnahmebedingungen, nicht Unterrichtsqualität.") {
+            ForEach(liveStore.guidance.observability.dimensions) { dimension in
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                            Text(dimension.labelDE).font(Typeface.callout).foregroundStyle(Ink.primary)
+                            Spacer(minLength: Space.m)
+                            StatusMark(dimension.statusTextDE, kind: dimension.status.markKind).fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(dimension.labelDE)
+                                .font(Typeface.callout)
+                                .foregroundStyle(Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            StatusMark(dimension.statusTextDE, kind: dimension.status.markKind)
+                        }
+                    }
+                    if let reading = dimension.readingDE {
+                        Text(reading).font(Typeface.valueSmall).foregroundStyle(Ink.instrument)
+                    }
+                    Text(dimension.detailDE.isEmpty ? "Messwerte erscheinen mit dem ersten Kamerabild." : dimension.detailDE)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Ink.tertiary)
                 }
-            }
-        }
-    }
-
-    private var auditPseudonym: some View {
-        Group {
-            LedgerField("Audit-Pseudonym") {
-                TextField("Audit-Pseudonym", text: $operatorPseudonym)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .writingLine(mono: true)
-                    .accessibilityIdentifier("live.operatorPseudonym")
-            }
-            Text("Das Pseudonym bezeichnet den Auditkontext; die Geräteauthentifizierung schützt den Zugriff und bestätigt keine reale Identität.")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Room.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let message = liveStore.recordStatusMessage {
-                Text(message)
-                    .font(Typeface.caption)
-                    .foregroundStyle(Room.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("live.recordStatus")
+                .padding(.vertical, Space.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .bottom) { Rule() }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("live.observability.\(dimension.id)")
             }
         }
     }
 
-    private var recordButtons: some View {
-        HStack(spacing: Space.m) {
-            Button { beginRecording() } label: {
-                Text(liveStore.isStartingRecording ? "Startet…" : (liveStore.isRecording ? "Läuft…" : "Start"))
-            }
-            .buttonStyle(RecordButtonStyle(isRecording: false, compact: true))
-            .accessibilityIdentifier("live.start")
-            .disabled(
-                liveStore.isStartingRecording || liveStore.isPreparingRecording || liveStore.isRecording
-                    || liveStore.isFinalizingRecording
-                    || audioCheck.blocksCapture
-                    || !readiness.canOverrideQualityWarnings || !overrideIsValid
-            )
-
-            Button { liveStore.stopRecording() } label: {
-                Label("Stop", systemImage: "stop.circle")
-            }
-            .buttonStyle(InkButtonStyle(kind: .secondary))
-            .accessibilityIdentifier("live.stop")
-            .disabled((!liveStore.isStartingRecording && !liveStore.isRecording) || liveStore.isFinalizingRecording)
-        }
-    }
-
-    @ViewBuilder
-    private var captureRecoveryControls: some View {
-        if let diagnostic = liveStore.artifactRecoveryDiagnostic {
-            StatusMark(diagnostic, kind: .attention)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(diagnostic)
-                .accessibilityIdentifier("live.artifactRecoveryDiagnostic")
-        }
-        if liveStore.canRetryCapture {
-            Button("Kamera erneut versuchen") { liveStore.retryCapture() }
-                .buttonStyle(InkButtonStyle(kind: .secondary))
-                .accessibilityIdentifier("live.retry")
-        }
-        if liveStore.authorizationStatus == .denied || liveStore.authorizationStatus == .restricted
-            || liveStore.microphoneAuthorizationStatus == .denied
-            || liveStore.microphoneAuthorizationStatus == .restricted {
-            Button("Berechtigungen in Einstellungen öffnen") {
-                guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                UIApplication.shared.open(url)
-            }
-            .buttonStyle(InkButtonStyle(kind: .quiet))
-        }
-    }
-
-    private var liveTips: some View {
-        instrumentSection("Live-Hinweise") {
-            let tips = filming.visibleTips
-            if tips.isEmpty {
-                Text(liveStore.isRecording ? "Keine kritischen technischen Hinweise." : "Analysiere Bild, Lage und Audio…")
-                    .font(Typeface.callout)
-                    .foregroundStyle(Room.secondary)
+    private var audioSection: some View {
+        section(
+            "Ton",
+            note: "Gemessen werden Pegel und Übersteuerung, nicht die Verständlichkeit. Dafür ist die Sprechprobe da."
+        ) {
+            if audioIsMeasured {
+                let sample = liveStore.audioSample
+                valueRow("Beurteilung", audioStatusText)
+                valueRow("Spitzenpegel", percentText(sample.peakLevel))
+                valueRow("Mittlerer Pegel", percentText(sample.averageLevel))
+                if let value = sample.clippingFraction { valueRow("Übersteuerte Abtastwerte", percentText(value)) }
+                if let value = sample.baselineLevelEstimate { valueRow("Leisester Abschnitt", percentText(value)) }
+                if let value = sample.channelCount { valueRow("Kanäle", "\(value)") }
+                if let value = sample.sampleRate { valueRow("Abtastrate", "\(Int(value).formatted(.number.locale(Self.german))) Hz") }
+                valueRow("Aussetzer", sample.dropoutDetected ? "erkannt" : "nicht erkannt")
             } else {
-                ForEach(tips) { PrioritizedTipRow(item: $0, isRecording: liveStore.isRecording) }
+                valueRow("Pegel", "noch nicht gemessen")
             }
-        }
-    }
-
-    private var audioControls: some View {
-        instrumentSection("Audio") {
-            Text(filming.audio.message)
-                .font(Typeface.body)
-                .foregroundStyle(Room.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(filming.audio.actionHint)
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(Room.human)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: Space.s) {
-                metricRow("Peak", liveStore.audioSample.peakLevel)
-                metricRow("Mittel", liveStore.audioSample.averageLevel)
-                if let value = liveStore.audioSample.clippingFraction { metricRow("PCM-Vollaussteuerung", value) }
-                instrumentRow("Kanäle", liveStore.audioSample.channelCount.map(String.init) ?? "nicht verfügbar")
-                instrumentRow("Samplerate", liveStore.audioSample.sampleRate.map { String(format: "%.0f Hz", $0) } ?? "nicht verfügbar")
-                if let value = liveStore.audioSample.baselineLevelEstimate { metricRow("Niedrigstes Fenstermittel", value) }
-                instrumentRow("Zeitstempel-Lücke", liveStore.audioSample.dropoutDetected ? "erkannt" : "nicht erkannt")
-                instrumentRow("Route", liveStore.runtimeStatus.audioRoute)
-            }
-            Text("Der Pegeltest misst Amplitude, PCM-Vollaussteuerung und Zeitstempelkontinuität. Er misst weder True Peak nach ITU-R BS.1770 noch Sprachverständlichkeit. Vor Ort eine Hörprobe durchführen.")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Room.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            spokenAudioControls
+            valueRow("Mikrofon", CaptureCapacity.audioInputDE(liveStore.runtimeStatus.audioRoute))
+            valueRow("Sprechprobe", liveStore.runtimeStatus.spokenAudioCheckCompleted ? "abgeschlossen" : "offen")
         }
     }
 
     @ViewBuilder
-    private var spokenAudioControls: some View {
-        if !liveStore.isRecording && !liveStore.isStartingRecording && !liveStore.isFinalizingRecording {
-            Button {
-                guard let authorization = SpokenAudioCheckAuthorization.make(
-                    for: appStore.session,
-                    covering: SpokenAudioCheckModel.authorizationWindow
-                ) else { return }
-                audioCheck.start(
-                    authorization: authorization,
-                    currentSession: { appStore.session },
-                    pauseCapture: { liveStore.stop() },
-                    resumeCapture: { liveStore.start() },
-                    playbackCompleted: { liveStore.markSpokenAudioCheckCompleted() }
-                )
-            } label: {
-                Label("4-Sekunden-Sprechprobe aufnehmen", systemImage: "mic.badge.plus")
+    private var hintsSection: some View {
+        let tips = filming.visibleTips.filter { $0.presentation == .active && $0.tip.severity > .ok }
+        if !tips.isEmpty {
+            section(stage == .running ? "Hinweise während der Aufnahme" : "Hinweise") {
+                ForEach(tips) { PrioritizedTipRow(item: $0) }
             }
-            .buttonStyle(InkButtonStyle(kind: .secondary))
-            .disabled(
-                audioCheck.blocksCapture
-                    || SpokenAudioCheckAuthorization.make(
-                        for: appStore.session,
-                        covering: SpokenAudioCheckModel.authorizationWindow
-                    ) == nil
-            )
-            .accessibilityIdentifier("live.audioCheck.record")
-            if audioCheck.canPlay {
-                Button { audioCheck.play() } label: {
-                    Label("Sprechprobe abhören", systemImage: "play.circle")
-                }
-                .buttonStyle(InkButtonStyle(kind: .secondary))
-                .accessibilityIdentifier("live.audioCheck.play")
+        }
+        let notes = CaptureSignals.afterTake(takeNotes)
+        if !notes.isEmpty {
+            section("Nach der Aufnahme prüfen") {
+                ForEach(notes) { CaptureSignalRow(signal: $0, inset: 0) }
             }
-            if audioCheck.canCancel {
-                Button("Sprechprobe abbrechen", role: .cancel) { audioCheck.cancel(resumeCapture: true) }
-                    .buttonStyle(InkButtonStyle(kind: .quiet))
-            }
-            Label(audioCheck.statusText, systemImage: audioCheck.statusIcon)
-                .font(Typeface.caption.weight(.medium))
-                .foregroundStyle(audioCheck.playbackCompleted ? Room.secured : Room.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("live.audioCheck.status")
         }
     }
 
-    private var deviceAndFormat: some View {
-        instrumentSection("Gerät & Format") {
-            VStack(alignment: .leading, spacing: Space.s) {
-                instrumentRow("Video", liveStore.runtimeStatus.videoConfiguration)
-                instrumentRow("Akku", liveStore.runtimeStatus.batteryPercent.map { "\($0)%" } ?? "nicht verfügbar")
-                instrumentRow("Temperatur", liveStore.runtimeStatus.thermalState)
-                instrumentRow("Freier Speicher", liveStore.runtimeStatus.availableCapacityBytes.map(formatCapacity) ?? "nicht verfügbar")
-            }
-            Text("Die geplante Dauer beendet die Aufnahme nicht. Automatisch finalisiert wird sie, wenn der freie Speicher unter die Sicherheitsreserve fällt, die Freigabe abläuft oder widerrufen wird, die Aufnahme unterbrochen wird oder die Hintergrundzeit endet.")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Room.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var deviceSection: some View {
+        section(
+            "Gerät",
+            note: "Die geplante Dauer beendet die Aufnahme nicht. Sie endet von selbst, wenn der Speicher fast voll ist, eine Freigabe endet, die Kamera unterbrochen wird oder die App in den Hintergrund geht."
+        ) {
+            let status = liveStore.runtimeStatus
+            valueRow("Video", videoFormatText)
+            valueRow("Akku", status.batteryPercent.map { "\($0) %\(status.isCharging ? ", lädt" : "")" } ?? "nicht verfügbar")
+            valueRow("Temperatur", status.thermalState)
+            valueRow("Freier Speicher", status.availableCapacityBytes.map(capacityText) ?? "nicht verfügbar")
         }
     }
+
+    private var consentSection: some View {
+        section("Freigaben") {
+            let scopes = appStore.session.authorizedScopes()
+            if scopes.isEmpty {
+                StatusMark("Keine aktive Freigabe", kind: .attention).padding(.vertical, Space.m)
+            }
+            ForEach(scopes, id: \.self) { scope in
+                StatusMark(scope.titleDE, kind: .secured)
+                    .padding(.vertical, Space.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .bottom) { Rule() }
+            }
+            if !scopes.isEmpty, let expiry = appStore.session.currentConsentGrant?.expiresAt {
+                valueRow("Gültig bis", expiry.expiryTextDE)
+            }
+        }
+    }
+
+    /// A measured value: label, then a monospaced reading, stacked when there is no room.
+    private func valueRow(_ title: String, _ value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                Text(title).font(Typeface.callout).foregroundStyle(Ink.primary).fixedSize()
+                Spacer(minLength: Space.m)
+                Text(value).font(Typeface.valueSmall).foregroundStyle(Ink.instrument).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(Typeface.callout).foregroundStyle(Ink.primary)
+                Text(value).font(Typeface.valueSmall).foregroundStyle(Ink.instrument)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, Space.m)
+        .overlay(alignment: .bottom) { Rule() }
+        .accessibilityElement(children: .combine)
+    }
+
+    static var german: Locale { Locale(identifier: "de_DE") }
+
+    /// The stored text also explains that codecs are only known after the take.
+    private var videoFormatText: String {
+        let stored = liveStore.runtimeStatus.videoConfiguration
+        guard stored != CaptureRuntimeStatus().videoConfiguration, !stored.isEmpty else { return "noch nicht bekannt" }
+        return stored.components(separatedBy: " · ")[0]
+    }
+
+    private func capacityText(_ bytes: Int64) -> String {
+        bytes.formatted(ByteCountFormatStyle(style: .file, locale: Self.german))
+    }
+
+    // MARK: Hypotheses
 
     @ViewBuilder
     private var experimentalHypotheses: some View {
-        if appStore.session.operatingMode == .experimentalResearch,
-           appStore.session.hasUsableExperimentalProtocol {
-            instrumentSection("Experimentelle Regelhypothesen") {
-                HypothesisBlock {
-                    Text(liveStore.experimentalResult?.hypotheses.limitationDE ?? "Experimentelle Regeln werden erst nach einem aktuellen Aufnahmesignal ausgewertet.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Room.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ForEach(liveStore.experimentalResult?.hypotheses.hypotheses.prefix(12) ?? []) { hypothesis in
-                        LabeledContent {
-                            Text(String(format: "Regelaktivierung %.0f %%", hypothesis.ruleSupport * 100))
-                                .font(Typeface.valueSmall)
-                                .monospacedDigit()
-                                .foregroundStyle(Room.hypothesis)
-                        } label: {
-                            Text(hypothesis.labelDE)
-                                .font(Typeface.callout)
-                                .foregroundStyle(Room.primary)
+        if showsExperimentalOutput {
+            // The steadied window, which is also what gets stored, not the last single frame.
+            let groups = liveStore.windowedCoding.strongestByFamily()
+            HypothesisBlock {
+                Text("Regelbasierte Hypothesen aus dem Bild. Sie bewerten keinen Unterricht und beeinflussen weder den Start noch die Fragen in der Reflexion.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if groups.isEmpty {
+                    Text("Noch keine Regel ist ausreichend aktiv.")
+                        .font(Typeface.callout)
+                        .foregroundStyle(Ink.secondary)
+                }
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(group.titleDE)
+                            .font(Typeface.label)
+                            .foregroundStyle(Ink.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(group.assignments) { assignment in
+                            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                                Text(assignment.labelDE)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(Ink.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: Space.s)
+                                Text(percentText(assignment.level))
+                                    .font(Typeface.valueSmall)
+                                    .foregroundStyle(Ink.hypothesis)
+                                    .fixedSize()
+                                    .accessibilityLabel("Regelaktivierung \(percentText(assignment.level))")
+                            }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
+                Text("Prozentwerte zeigen, wie stark eine Regel anspricht.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Ink.secondary)
             }
             .accessibilityIdentifier("live.experimentalHypotheses")
+        }
+    }
+}
+
+private extension CaptureObservabilityDimension.Status {
+    var markKind: StatusMark.Kind {
+        switch self {
+        case .pass: .secured
+        case .warn, .fail: .attention
+        case .unavailable: .open
         }
     }
 }

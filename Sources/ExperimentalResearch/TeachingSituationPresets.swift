@@ -13,12 +13,14 @@ public enum TeachingSceneType: String, Codable, CaseIterable, Sendable, Identifi
     case wholeRoomOverview
     case circleDiscussion
     case boardOnly
+    /// No longer produced; kept so that stored snapshots stay readable.
     case actorsWithoutBoard
     /// Scattered individual seatwork (TIMSS seatwork individual).
     case individualSeatwork
     /// Teacher modeling / demonstration at board or materials.
     case teacherDemonstration
     /// Transition / organization moment (whole-room, lower instructional clarity).
+    /// No longer produced; kept so that stored snapshots stay readable.
     case transitionMoment
 
     public var id: String { rawValue }

@@ -31,17 +31,16 @@ final class FrameSampler {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private let targetWidth = 64
     private let targetHeight = 48
-    private var lastProcessTime: CFTimeInterval = 0
+    private var lastProcessEnd: CFTimeInterval = 0
     private let minInterval: CFTimeInterval = 0.35
     private var raw = [UInt8](repeating: 0, count: 64 * 48 * 4)
     private var luminance = [Double](repeating: 0, count: 64 * 48)
 
-    /// Analyze a video sample if enough time has elapsed since the last run (~2–3 Hz).
+    /// Analyze a video sample if enough time has elapsed since the end of the last run.
     /// - Returns: `nil` when rate-limited or the buffer has no image.
     func analyze(from sampleBuffer: CMSampleBuffer) -> LiveFrameAnalysis? {
-        let now = CACurrentMediaTime()
-        guard now - lastProcessTime >= minInterval else { return nil }
-        lastProcessTime = now
+        guard CACurrentMediaTime() - lastProcessEnd >= minInterval else { return nil }
+        defer { lastProcessEnd = CACurrentMediaTime() }
 
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return nil }
 
@@ -82,11 +81,10 @@ final class FrameSampler {
     /// Clear Vision temporal smoother / rate-limit state (session start or stop).
     func resetVisionTemporalState() {
         vision.resetTemporalState()
-        lastProcessTime = 0
+        lastProcessEnd = 0
     }
 
-    /// Align production Vision cadence with selected teaching-situation preset.
-    func configureVision(for situation: TeachingSituationID) {
-        vision.configure(for: situation)
+    func setVisionPace(isRecordingInStandardMode: Bool) {
+        vision.schedule.isRecordingInStandardMode = isRecordingInStandardMode
     }
 }

@@ -19,20 +19,24 @@ public enum RecordingAdmission {
         case experimentalProtocolUnusable
         case recordingSlotOccupied
         case overrideReasonMissing
+        /// Overriding a warning is a personal decision, so the record must say who took it.
+        case operatorMissing
         case notReady(summaryDE: String)
 
         public var messageDE: String {
             switch self {
             case .authorizationMissing:
-                return "Aufnahme blockiert: aktiver lokaler Freigabedatensatz für Erhebung und Reflexion fehlt."
+                return "Die Aufnahme braucht dokumentierte Freigaben für Erhebung und Lokale Reflexion."
             case .authorizationExpiresSoon:
-                return "Aufnahme blockiert: die früheste erforderliche Freigabe läuft in weniger als 45 Sekunden ab."
+                return "Eine erforderliche Freigabe läuft in weniger als 45 Sekunden ab."
             case .experimentalProtocolUnusable:
-                return "Experimenteller Modus blockiert: Protokoll- oder Aufsichtsreferenz fehlt bzw. ist abgelaufen."
+                return "Das Forschungsprotokoll fehlt, ist abgelaufen oder hat keine Freigabe für Forschung."
             case .recordingSlotOccupied:
-                return "Diese Sitzung besitzt bereits eine eigene Aufnahme. Bitte eine neue Sitzung für einen weiteren Take anlegen."
+                return "Diese Sitzung hat bereits eine Aufnahme. Legen Sie für die nächste eine neue Sitzung an."
             case .overrideReasonMissing:
                 return "Für den Start trotz technischer Warnungen ist eine Begründung erforderlich."
+            case .operatorMissing:
+                return "Tragen Sie das Pseudonym der Person ein, die trotz der Warnungen startet."
             case .notReady(let summaryDE):
                 return summaryDE
             }
@@ -48,14 +52,15 @@ public enum RecordingAdmission {
         operatorAuthenticationMethod: String,
         at now: Date
     ) -> Result<Admission, Refusal> {
+        // First, because an expired protocol also leaves the session without an authorization.
+        guard session.operatingMode != .experimentalResearch || session.hasUsableExperimentalProtocol(at: now) else {
+            return .failure(.experimentalProtocolUnusable)
+        }
         guard let authorization = session.captureAuthorizationSnapshot(at: now) else {
             return .failure(.authorizationMissing)
         }
         guard !authorizationExpiresSoon(authorization, at: now) else {
             return .failure(.authorizationExpiresSoon)
-        }
-        guard session.operatingMode != .experimentalResearch || session.hasUsableExperimentalProtocol(at: now) else {
-            return .failure(.experimentalProtocolUnusable)
         }
         guard recordingSlotIsAvailable(in: session) else {
             return .failure(.recordingSlotOccupied)
@@ -66,13 +71,16 @@ public enum RecordingAdmission {
         guard hasOverrideReason(reason, for: blockerIDs) else {
             return .failure(.overrideReasonMissing)
         }
+        guard blockerIDs.isEmpty || !operatorPseudonym.isBlank else {
+            return .failure(.operatorMissing)
+        }
         guard recordingIsAllowed(by: readiness) else {
             return .failure(.notReady(summaryDE: readiness.summaryDE))
         }
         var values = CaptureDecision.Values()
         values.blockers = blockerIDs
         values.overrideReason = blockerIDs.isEmpty ? nil : reason
-        values.operatorPseudonym = effectiveOperator(from: operatorPseudonym, in: session)
+        values.operatorPseudonym = OperatorIdentity.recorded(operatorPseudonym)
         values.operatingMode = session.operatingMode
         values.operatorAuthenticationMethod = operatorAuthenticationMethod
         return .success(Admission(authorization: authorization, decision: CaptureDecision(values)))
@@ -84,7 +92,7 @@ public enum RecordingAdmission {
         runtimeStatus: CaptureRuntimeStatus
     ) -> [String] {
         var blockerIDs = readiness.blockers.map(\.rawValue)
-        if runtimeStatus.batteryPercent.map({ $0 <= CaptureRuntimeStatus.lowBatteryPercent }) == true { blockerIDs.append("batteryLow") }
+        if runtimeStatus.batteryIsLow { blockerIDs.append("batteryLow") }
         if ["ernst", "kritisch"].contains(runtimeStatus.thermalState) {
             blockerIDs.append("thermalState:\(runtimeStatus.thermalState)")
         }
@@ -113,11 +121,14 @@ public enum RecordingAdmission {
     private static func recordingIsAllowed(by readiness: SessionReadiness) -> Bool {
         readiness.canRecord || readiness.canOverrideQualityWarnings
     }
+}
 
-    private static func effectiveOperator(from operatorPseudonym: String, in session: CaptureSession) -> String {
-        let operatorID = operatorPseudonym.trimmingCharacters(in: .whitespacesAndNewlines)
-        return operatorID.isEmpty
-            ? session.consentGrants.last(where: { $0.authorizes(.collection) })?.participantGroupPseudonym ?? "local-operator"
-            : operatorID
+/// Who recorded, overrode or shared, for the audit record.
+public enum OperatorIdentity {
+    public static let unnamed = "local-operator"
+
+    /// The entered pseudonym, or a neutral placeholder. Never the filmed group, which did not act.
+    public static func recorded(_ pseudonym: String) -> String {
+        pseudonym.isBlank ? unnamed : pseudonym.trimmed
     }
 }

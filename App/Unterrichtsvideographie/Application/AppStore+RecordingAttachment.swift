@@ -15,6 +15,11 @@ enum RecordingFinalizationError: Error, LocalizedError {
     }
 }
 
+/// Consent covered the whole take, but its end date passed before the take was saved.
+struct ConsentExpiredAfterTake: LocalizedError {
+    var errorDescription: String? { "Die Freigabe ist nach dem Ende der Aufnahme abgelaufen." }
+}
+
 enum RecordingAttachmentOutcome {
     case attached
     /// The frozen consent was refused or the session was deleted; the media must be rolled back.
@@ -52,19 +57,21 @@ extension AppStore {
             // The session may have been deleted while its media was inspected; nothing is left to keep.
             // A read error (for example a locked device) is not a deletion, so only a confirmed absence counts.
             do {
-                if try await asyncStore.load(id: transaction.sessionID) == nil { return .refused }
+                if try await asyncStore.loadMetadataOnly(id: transaction.sessionID) == nil { return .refused }
             } catch {}
-            await keepUnresolvedTake(transaction, reason: error.localizedDescription)
-            return .kept
+            return await keepUnresolvedTake(transaction, reason: error.localizedDescription) ? .kept : .refused
         }
     }
 
     /// Inspects and attaches canonical media to its transaction. Throws without failing the take,
     /// so interrupted-take recovery can keep the media for another operator decision.
+    /// `operatorDecided` accepts a take whose consent expired after its end; nothing accepts one whose
+    /// consent was withdrawn.
     func attachFinalizedMedia(
         for transaction: RecordingTransaction,
         finalizedURL: URL,
-        runtimeStatus: CaptureRuntimeStatus
+        runtimeStatus: CaptureRuntimeStatus,
+        operatorDecided: Bool = false
     ) async throws {
         let context = try await recordingFinalizationContext(
             for: transaction,
@@ -72,7 +79,8 @@ extension AppStore {
         )
         let persisted = try await finalizeRecording(
             context,
-            runtimeStatus: runtimeStatus
+            runtimeStatus: runtimeStatus,
+            operatorDecided: operatorDecided
         )
         if session.id == persisted.id {
             applyPersistedSession(persisted)
@@ -82,15 +90,14 @@ extension AppStore {
                 in: persisted
             )
         }
+        upsertSessionSummary(persisted)
         invalidateCachedPackages(for: persisted.id)
-        await reloadListAsync()
     }
 
     private struct RecordingFinalizationContext {
         let initial: CaptureSession
         let manifest: CaptureTakeManifest
         let authorization: CaptureAuthorizationSnapshot
-        let endedAt: Date
         let canonicalURL: URL
     }
 
@@ -98,7 +105,7 @@ extension AppStore {
         for transaction: RecordingTransaction,
         finalizedURL: URL
     ) async throws -> RecordingFinalizationContext {
-        guard let initial = try await asyncStore.load(id: transaction.sessionID) else {
+        guard let initial = try await asyncStore.loadMetadataOnly(id: transaction.sessionID) else {
             throw RecordingFinalizationError.sessionDeleted
         }
         guard let manifest = initial.takeManifests.first(where: { $0.id == transaction.transactionID }),
@@ -109,7 +116,8 @@ extension AppStore {
                 NSLocalizedDescriptionKey: "Abgeschlossene Aufnahme konnte keinem vorbereiteten Take zugeordnet werden."
             ])
         }
-        guard initial.authorizes(authorization, at: Date()) else {
+        // The length is not known yet; a take whose consent does not even cover its start is refused.
+        guard initial.verdict(on: authorization, takeEndedAt: manifest.end(afterMilliseconds: 0)) != .refuse else {
             throw RecordingFinalizationError.authorizationInactive(
                 "Die eingefrorene Aufnahmefreigabe war bei der Finalisierung nicht mehr aktiv."
             )
@@ -125,14 +133,14 @@ extension AppStore {
             initial: initial,
             manifest: manifest,
             authorization: authorization,
-            endedAt: Date(),
             canonicalURL: canonicalURL
         )
     }
 
     private func finalizeRecording(
         _ context: RecordingFinalizationContext,
-        runtimeStatus: CaptureRuntimeStatus
+        runtimeStatus: CaptureRuntimeStatus,
+        operatorDecided: Bool
     ) async throws -> CaptureSession {
         let inspected = try await mediaInspector.inspect(url: context.canonicalURL)
         let metadata = FinalizedMediaMetadata(
@@ -142,10 +150,9 @@ extension AppStore {
             resolution: inspected.resolution,
             frameRate: inspected.frameRate
         )
-        return try await asyncStore.mutateSession(
-            id: context.initial.id,
-            includeJournals: true
-        ) { target in
+        let endedAt = context.manifest.end(afterMilliseconds: inspected.durationMilliseconds)
+        // Metadata only: a damaged journal must not keep a good video from being attached.
+        return try await asyncStore.mutateSession(id: context.initial.id) { target in
             guard let manifestIndex = target.takeManifests.firstIndex(where: { $0.id == context.manifest.id }),
                   RecordingStateMachine.isFinalizable(target.takeManifests[manifestIndex])
             else {
@@ -153,7 +160,11 @@ extension AppStore {
                     NSLocalizedDescriptionKey: "Abgeschlossene Aufnahme konnte keinem vorbereiteten Take zugeordnet werden."
                 ])
             }
-            guard target.authorizes(context.authorization, at: context.endedAt) else {
+            switch target.verdict(on: context.authorization, takeEndedAt: endedAt) {
+            case .keep: break
+            case .ask where operatorDecided: break
+            case .ask: throw ConsentExpiredAfterTake()
+            case .refuse:
                 throw RecordingFinalizationError.authorizationInactive(
                     "Die eingefrorene Aufnahmefreigabe ist bei der Finalisierung nicht mehr aktiv."
                 )
@@ -171,7 +182,7 @@ extension AppStore {
                 finalRoute: runtimeStatus.audioRoute,
                 canonicalFileName: context.canonicalURL.lastPathComponent,
                 in: &target,
-                at: context.endedAt
+                at: Date()
             )
         }
     }

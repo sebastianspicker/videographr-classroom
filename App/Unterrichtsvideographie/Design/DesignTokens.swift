@@ -1,46 +1,46 @@
 import SwiftUI
 import UIKit
 
-// "Protokoll in drei Tinten": documents are set on paper, the capture screen is
-// a dark room, and colour states provenance. Königsblau marks what a person wrote
-// or decided, graphite what the instrument measured, ochre what an unvalidated
-// experiment proposes. Signal red exists only for a running take.
+// The timeline carries the product: in and out points, a rail, and a V that marks a moment.
+// Colour states provenance. Blue is what a person did or wrote, neutral monospaced type is what
+// the device measured, amber with hatching is an unvalidated hypothesis. Red means recording and
+// nothing else. Contrast: text at least 4.5:1, control outlines at least 3:1 on both surfaces.
 
 // MARK: - Colour roles
 
+/// Every colour follows the colour scheme of its surface. The capture screen forces the dark
+/// scheme (`captureSurface()`), so components need no separate capture palette.
 enum Ink {
-    /// Page background of every document surface.
-    static let paper = dynamic(light: 0xF5F3EE, dark: 0x16171A)
-    /// A raised sheet inside a page: grouped records, sheets, menus.
-    static let sheet = dynamic(light: 0xFBFAF7, dark: 0x1E2023)
-    /// Printed text: titles, labels, body.
-    static let primary = dynamic(light: 0x1A1C1E, dark: 0xECEAE4)
-    static let secondary = dynamic(light: 0x4E5257, dark: 0xB9B6AE)
-    /// Captions and quiet metadata. Still AA for text on paper and sheet.
-    static let tertiary = dynamic(light: 0x686C72, dark: 0x9A978F)
-    /// Ruled lines that structure a page (decorative, not a control boundary).
-    static let rule = dynamic(light: 0xD9D5CC, dark: 0x34363A)
-    /// Writing lines of inputs and control outlines; ≥ 3:1 against paper.
-    static let ruleStrong = dynamic(light: 0x857F74, dark: 0x77797F)
+    /// Page background.
+    static let canvas = dynamic(light: 0xFFFFFF, dark: 0x0F1318)
+    /// Raised areas: status panels, docks, selected rows.
+    static let surface = dynamic(light: 0xF1F4F8, dark: 0x181D24)
 
-    /// Königsblau: the operator's hand. Actions, entered values, human notes.
-    static let human = dynamic(light: 0x1F3FAA, dark: 0x9DB0FF)
-    /// Text set on a filled Königsblau control.
-    static let onHuman = dynamic(light: 0xFFFFFF, dark: 0x101218)
-    /// Graphite: what the instrument measured. Always paired with mono type.
-    static let instrument = dynamic(light: 0x3A3F45, dark: 0xC9CDD2)
-    /// Ochre: experimental, unvalidated hypotheses. Always paired with hatching.
-    static let hypothesis = dynamic(light: 0x8A5A00, dark: 0xE2B04A)
-    /// Documented, secured, saved. Used sparingly for confirmations only.
-    static let secured = dynamic(light: 0x2F6B45, dark: 0x7CC79A)
-    /// Needs a look: a check is incomplete or a technical warning is present.
-    static let attention = dynamic(light: 0x9A4A00, dark: 0xFFB070)
-    /// Errors and destructive actions on paper.
-    static let fault = dynamic(light: 0xB3261E, dark: 0xFF8A80)
+    static let primary = dynamic(light: 0x10151C, dark: 0xEDF1F6)
+    static let secondary = dynamic(light: 0x46505D, dark: 0xB3BCC8)
+    static let tertiary = dynamic(light: 0x5B6675, dark: 0x939EAC)
+    /// Decorative dividers. Not sufficient as the only boundary of a control.
+    static let line = dynamic(light: 0xD5DBE3, dark: 0x2A313A)
+    /// Outlines of fields and controls.
+    static let outline = dynamic(light: 0x76818F, dark: 0x6F7A88)
 
-    /// Wash behind the human hand, e.g. the selected prompt.
-    static let humanWash = dynamic(light: 0xE6EAF6, dark: 0x22283A)
-    static let hypothesisWash = dynamic(light: 0xF3EBDA, dark: 0x2A241A)
+    /// Actions, human notes and their marks on the timeline.
+    static let human = dynamic(light: 0x0B4FCB, dark: 0x82B1FF)
+    static let onHuman = dynamic(light: 0xFFFFFF, dark: 0x0F1318)
+    static let humanWash = dynamic(light: 0xE3ECFB, dark: 0x1B2A44)
+    /// Measured values. Always set in monospaced type.
+    static let instrument = dynamic(light: 0x46505D, dark: 0xB3BCC8)
+    /// Unvalidated hypotheses. Always paired with hatching and a label.
+    static let hypothesis = dynamic(light: 0x775300, dark: 0xE3B143)
+
+    static let secured = dynamic(light: 0x0F6B46, dark: 0x6CCB9B)
+    static let attention = dynamic(light: 0x964800, dark: 0xFFB066)
+    static let fault = dynamic(light: 0xB3221B, dark: 0xFF8C82)
+
+    /// A running take: the dot, the elapsed part of the rail, the glyph of the record button.
+    static let recording = Color(hex: 0xE5243B)
+    /// Fill of the stop button; white text on it reaches 7:1.
+    static let recordingFill = Color(hex: 0xA30F24)
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
@@ -49,68 +49,29 @@ enum Ink {
     }
 }
 
-/// The capture screen is always dark: a lit screen at the back of a classroom
-/// distracts, and the preview must dominate.
-enum Room {
-    static let canvas = Color(hex: 0x0E0F11)
-    static let surface = Color(hex: 0x17191C)
-    static let raised = Color(hex: 0x202327)
-    static let primary = Color(hex: 0xECEAE4)
-    static let secondary = Color(hex: 0xB9B6AE)
-    static let tertiary = Color(hex: 0x9A978F)
-    static let rule = Color(hex: 0x2C2F33)
-    static let ruleStrong = Color(hex: 0x6E7177)
-    static let human = Color(hex: 0x9DB0FF)
-    static let instrument = Color(hex: 0xC9CDD2)
-    static let hypothesis = Color(hex: 0xE2B04A)
-    static let secured = Color(hex: 0x7CC79A)
-    static let attention = Color(hex: 0xFFB070)
-    static let fault = Color(hex: 0xFF8A80)
-    static let signal = Color(hex: 0xE5243B)
-    static let signalDeep = Color(hex: 0xA30F24)
-}
-
 // MARK: - Type
 
-/// Serif is a person or a document, mono is the instrument, sans is the interface.
-/// Every custom face scales with Dynamic Type through `relativeTo`.
+/// The system typeface throughout. Monospaced type is reserved for times and measured values.
+/// All styles follow Dynamic Type.
 enum Typeface {
-    private static let display = "SourceSerif4Display-Semibold"
-    private static let subhead = "SourceSerif4Subhead-Semibold"
-    private static let text = "SourceSerif4SmText-Regular"
-    private static let italic = "SourceSerif4SmText-It"
-
-    /// Screen and document titles.
-    static let title = Font.custom(display, size: 30, relativeTo: .title)
-    static let titleCompact = Font.custom(display, size: 26, relativeTo: .title)
-    /// Section headings inside a document.
-    static let section = Font.custom(subhead, size: 20, relativeTo: .title3)
-    /// Smaller headings: list rows, record titles.
-    static let heading = Font.custom(subhead, size: 17, relativeTo: .headline)
-    /// Human writing and long-form reading.
-    static let prose = Font.custom(text, size: 17, relativeTo: .body)
-    static let proseSmall = Font.custom(text, size: 15, relativeTo: .subheadline)
-    static let quote = Font.custom(italic, size: 15, relativeTo: .subheadline)
-    /// Wordmark: always lowercase.
-    static let wordmark = Font.custom(display, size: 21, relativeTo: .title3)
-
-    /// Printed form labels: small caps, never all-caps shouting.
-    static let label = Font.footnote.weight(.semibold).lowercaseSmallCaps()
-    static let labelSmall = Font.caption.weight(.semibold).lowercaseSmallCaps()
-    /// Interface text.
+    static let title = Font.title.weight(.bold)
+    static let titleCompact = Font.title2.weight(.bold)
+    static let section = Font.title3.weight(.semibold)
+    static let heading = Font.headline
     static let body = Font.body
-    static let callout = Font.callout
+    static let callout = Font.subheadline
+    static let label = Font.subheadline.weight(.semibold)
+    static let labelSmall = Font.footnote.weight(.semibold)
     static let caption = Font.footnote
     static let captionSmall = Font.caption
 
-    /// Instrument values.
-    static let value = Font.system(.callout, design: .monospaced)
-    static let valueSmall = Font.system(.caption, design: .monospaced)
+    static let value = Font.system(.body, design: .monospaced)
+    static let valueSmall = Font.system(.footnote, design: .monospaced)
     static let timecode = Font.system(.largeTitle, design: .monospaced).weight(.medium)
-    static let timecodeInline = Font.system(.subheadline, design: .monospaced).weight(.medium)
+    static let timecodeInline = Font.system(.title3, design: .monospaced).weight(.medium)
 }
 
-// MARK: - Space, shape, motion
+// MARK: - Space and shape
 
 enum Space {
     static let xxs: CGFloat = 2
@@ -122,22 +83,18 @@ enum Space {
     static let xxl: CGFloat = 32
     static let xxxl: CGFloat = 48
 
-    /// Page gutters.
     static let gutterCompact: CGFloat = 20
-    static let gutterRegular: CGFloat = 40
-    /// Width of the protocol margin that carries section numbers and timecodes.
-    static let marginRegular: CGFloat = 72
-    static let marginCompact: CGFloat = 52
-    /// Readable measure for prose and forms.
+    static let gutterRegular: CGFloat = 32
+    /// Readable width for text and forms.
     static let measure: CGFloat = 680
-    static let pageMaximum: CGFloat = 1_180
+    static let pageMaximum: CGFloat = 1_240
     /// Minimum interactive height.
     static let target: CGFloat = 44
 }
 
 enum Radius {
-    /// Controls are near-square, like a stamp, not a pill.
-    static let control: CGFloat = 3
+    static let control: CGFloat = 8
+    static let panel: CGFloat = 12
 }
 
 // MARK: - Helpers

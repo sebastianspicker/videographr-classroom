@@ -25,14 +25,13 @@ public struct ExperimentalCaptureSignals: Equatable, Sendable {
 
     /// A research-only framing proxy. It does not establish teaching quality
     /// or research usability.
-    public func framingScore(frame: FrameMetrics, orientation: OrientationSample) -> Double {
+    public func framingScore(frame: FrameMetrics) -> Double {
         let board = min(1, CVFeatureFusion.effectiveBoardScore(frame: frame, cv: cv))
         let verticalWaste = min(1, frame.ceilingFraction + frame.floorFraction)
         let edgeWaste = min(1, frame.emptyEdgeFraction)
-        let pitchPenalty = min(0.35, abs(orientation.pitchDegrees) / 60)
         let people = cv.analysisSucceeded ? min(1, cv.peopleSpatialUsefulness) : min(1, frame.midBandVariance * 2)
         return min(1, max(0, 0.40 * board + 0.22 * (1 - verticalWaste) + 0.13 * (1 - edgeWaste)
-            + 0.10 * (1 - pitchPenalty) + 0.15 * people))
+            + 0.10 + 0.15 * people))
     }
 
     private static func classifyLayout(from cv: CVFeatures) -> ClassroomLayoutPattern {
@@ -47,15 +46,17 @@ public struct ExperimentalCaptureSignals: Equatable, Sendable {
                 ? .dyadClose
                 : (cv.boardConfidence >= 0.45 ? .frontalRows : .seatworkScattered)
         }
-        if people >= 6 { return .wholeRoomDense }
+        // Arrangement and board cues come before the head count: a full class can still sit in a
+        // circle or face the board.
         if cv.personMidBandOccupancy >= 0.70, cv.personHorizontalSpread >= 0.28, cv.boardConfidence < 0.40 {
             return .circleLike
         }
+        if cv.boardConfidence >= 0.45 { return .frontalRows }
+        if people >= 6 { return .wholeRoomDense }
         if cv.personHorizontalSpread >= 0.48, cv.personClusteredness <= 0.25 {
             return .sparseSpread
         }
-        if cv.estimatedClusterCount >= 2, cv.boardConfidence < 0.55 { return .multiCluster }
-        return cv.boardConfidence >= 0.45 ? .frontalRows : .seatworkScattered
+        return cv.estimatedClusterCount >= 2 ? .multiCluster : .seatworkScattered
     }
 
     private static func interpretInteractionDensity(
@@ -94,7 +95,7 @@ public enum ClassroomLayoutPattern: String, Codable, CaseIterable, Sendable, Ide
         case .dyadClose: return "Dyade (eng)"
         case .multiCluster: return "Mehrere Cluster"
         case .circleLike: return "Kreis / Plenum"
-        case .sparseSpread: return "Verteilt / sparse"
+        case .sparseSpread: return "Weit verteilt"
         case .wholeRoomDense: return "Raumdicht"
         case .seatworkScattered: return "Stillarbeit / verstreut"
         case .presentationFocus: return "Präsentationsfokus"

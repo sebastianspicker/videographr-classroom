@@ -10,6 +10,7 @@ struct MotionGuidanceCadence {
     struct Boundary: Equatable {
         var orientationIsCritical: Bool
         var motionIsAcceptable: Bool
+        var motionIsAvailable = true
     }
 
     mutating func shouldRefresh(at time: CFTimeInterval, boundary: Boundary) -> Bool {

@@ -1,359 +1,376 @@
 import AVKit
 import ExperimentalResearch
-import Foundation
 import SessionCore
 import SwiftUI
 
+// MARK: - Heading and choice of video
+
 extension ReflectView {
-    // MARK: - Studio columns
-
-    var playerColumn: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            interruptedTakeNotice
-            mediaEvidenceStudio
+    @ViewBuilder
+    var pageHeader: some View {
+        if isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.s) {
+                pageTitle
+                mediaMenu
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Space.l) {
+                pageTitle
+                Spacer(minLength: 0)
+                mediaMenu
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    func lafColumn(index: ReflectionAnnotationIndex) -> some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            Text("Vier Fragen strukturieren die eigene Analyse. Sie erzeugen keine automatische Bewertung.")
-                .font(Typeface.caption)
-                .foregroundStyle(Ink.tertiary)
+    private var pageTitle: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(sessionTitle)
+                .font(sizeClass == .regular ? Typeface.titleCompact : Typeface.section)
+                .foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if let selectedAsset {
+                Text(appStore.session.mediaLabelDE(for: selectedAsset))
+                    .font(Typeface.callout)
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("reflect.mediaLabel")
+            }
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 0) {
-                Rule()
-                ForEach(Array(ReflectionPromptID.allCases.enumerated()), id: \.element.id) { number, prompt in
-                    Button {
-                        focusedPrompt = prompt
-                    } label: {
-                        lafRow(prompt, number: number + 1, index: index)
+    private var sessionTitle: String {
+        let title = appStore.session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "Sitzung ohne Titel" : title
+    }
+
+    private var mayImport: Bool { mayReflect && appStore.mediaImport == nil }
+
+    @ViewBuilder
+    private var mediaMenu: some View {
+        let assets = appStore.session.reviewableMedia
+        if assets.count > 1 || (mayReflect && !assets.isEmpty) {
+            Menu {
+                Picker("Video", selection: mediaSelection) {
+                    ForEach(assets) { Text(appStore.session.mediaLabelDE(for: $0)).tag(Optional($0.id)) }
+                }
+                if mayImport {
+                    Button { isImportingMedia = true } label: {
+                        Label("Video importieren", systemImage: "square.and.arrow.down")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(focusedPrompt == prompt ? .isSelected : [])
-                    Rule()
+                    .accessibilityIdentifier("reflect.importMedia")
                 }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    func notesColumn(index: ReflectionAnnotationIndex) -> some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text("Eigene Beobachtung")
-                    .font(Typeface.section)
-                    .foregroundStyle(Ink.primary)
-                    .accessibilityAddTraits(.isHeader)
-                FormLabel("menschlich verfasst", small: true)
-            }
-
-            LedgerField("Reflexionsfokus") {
-                LedgerMenuPicker(
-                    title: "Reflexionsfokus",
-                    selection: $focusedPrompt,
-                    options: ReflectionPromptID.allCases.map { ($0, $0.titleDE) },
-                    accessibilityID: "reflect.promptPicker"
-                )
-                Text(focusedPrompt.promptDE)
-                    .font(Typeface.quote)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Space.s)
-            }
-
-            LedgerField("Autor-Pseudonym") {
-                TextField("Autor-Pseudonym", text: $annotationAuthor)
-                    .textInputAutocapitalization(.characters)
-                    .submitLabel(.next)
-                    .onSubmit { annotationFocus = .note }
-                    .writingLine(mono: true)
-                    .focused($annotationFocus, equals: .author)
-                    .accessibilityIdentifier("reflect.annotationAuthor")
-            }
-
-            LedgerField("Beobachtung") {
-                TextField("Beobachtungsnotiz", text: binding(for: focusedPrompt), axis: .vertical)
-                    .lineLimit(4...8)
-                    .submitLabel(.done)
-                    .onSubmit { annotationFocus = nil }
-                    .writingLine()
-                    .focused($annotationFocus, equals: .note)
-                    .accessibilityIdentifier("reflect.\(focusedPrompt.rawValue)")
-            }
-
-            VStack(alignment: .leading, spacing: Space.s) {
-                if let annotationEditorMessage {
-                    StatusMark(
-                        annotationEditorMessage,
-                        kind: annotationEditorMessage.hasPrefix("Notiz lokal gesichert") ? .secured : .fault
-                    )
-                    .accessibilityIdentifier("reflect.annotationSaveState")
-                }
-
-                if case .failed(let failure) = appStore.saveState {
-                    StatusMark("Lokale Speicherung fehlgeschlagen: \(failure)", kind: .fault)
-                } else {
-                    SaveStateMark(state: appStore.saveState)
-                        .accessibilityIdentifier("reflect.persistenceState")
-                }
-            }
-
-            noteActions
-
-            VStack(alignment: .leading, spacing: Space.xs) {
-                FormLabel("Medienbelege zu dieser Frage")
-                reflectEvidenceSummary(for: focusedPrompt, index: index)
-            }
-
-            DisclosureGroup("Schnelle Verknüpfung") {
-                reflectPromptEvidenceControls(for: focusedPrompt)
-            }
-            .disclosureGroupStyle(InkDisclosureStyle())
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var annotationIntervalFields: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            FormLabel("Ausgewählter Zeitbereich")
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: Space.xl) {
-                    annotationTimeField("Von", text: $annotationStartTimecode, focus: .start, identifier: "reflect.annotationStart")
-                    annotationTimeField("Bis", text: $annotationEndTimecode, focus: .end, identifier: "reflect.annotationEnd")
-                }
-                VStack(alignment: .leading, spacing: Space.l) {
-                    annotationTimeField("Von", text: $annotationStartTimecode, focus: .start, identifier: "reflect.annotationStart")
-                    annotationTimeField("Bis", text: $annotationEndTimecode, focus: .end, identifier: "reflect.annotationEnd")
-                }
-            }
-            Text("MM:SS · Die Notiz wird mit diesem Bereich verknüpft.")
-                .font(Typeface.captionSmall)
-                .foregroundStyle(Ink.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            if ReflectionAnnotationTimecode.parse(annotationStartTimecode) == .success(0),
-               ReflectionAnnotationTimecode.parse(annotationEndTimecode) == .success(0) {
-                Text("00:00 bis 00:00 bezeichnet das gesamte Video.")
-                    .font(Typeface.captionSmall)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var noteActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.m) {
-                saveAnnotationButton
-                metadataReviewLink
-            }
-            VStack(alignment: .leading, spacing: Space.s) {
-                saveAnnotationButton
-                metadataReviewLink
-            }
-        }
-    }
-
-    private var metadataReviewLink: some View {
-        NavigationLink {
-            metadataReview
-        } label: {
-            Label("Metadaten prüfen", systemImage: "doc.text.magnifyingglass")
-        }
-        .buttonStyle(InkButtonStyle(kind: .secondary))
-        .accessibilityIdentifier("reflect.metadataReview")
-    }
-
-    private var annotationIntervalActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.m) {
-                currentPositionButton
-                wholeVideoButton
-            }
-            VStack(alignment: .leading, spacing: Space.s) {
-                currentPositionButton
-                wholeVideoButton
-            }
-        }
-    }
-
-    private var saveAnnotationButton: some View {
-        Button(isSavingAnnotation ? "Notiz wird gesichert…" : "Notiz sichern") {
-            saveHumanAnnotation()
-        }
-        .buttonStyle(InkButtonStyle(kind: .primary))
-        .disabled(isSavingAnnotation || !hasPlayableSelectedMedia)
-        .accessibilityIdentifier("reflect.annotationSave")
-    }
-
-    private var currentPositionButton: some View {
-        Button("Aktuelle Position") {
-            usePlaybackPositionForAnnotationInterval()
-        }
-        .buttonStyle(InkButtonStyle(kind: .secondary))
-        .accessibilityLabel("Aktuelle Wiedergabeposition für den Zeitbereich übernehmen")
-    }
-
-    private var wholeVideoButton: some View {
-        Button("Ganzes Video") {
-            useWholeVideoForAnnotationInterval()
-        }
-        .buttonStyle(InkButtonStyle(kind: .secondary))
-        .accessibilityLabel("Gesamtes Video für den Zeitbereich übernehmen")
-    }
-
-    private func annotationTimeField(
-        _ label: String,
-        text: Binding<String>,
-        focus: ReflectionAnnotationField,
-        identifier: String
-    ) -> some View {
-        LedgerField(label) {
-            TextField("00:00", text: text)
-                .keyboardType(.numbersAndPunctuation)
-                .textInputAutocapitalization(.never)
-                .submitLabel(focus == .start ? .next : .done)
-                .onSubmit { annotationFocus = focus == .start ? .end : nil }
-                .focused($annotationFocus, equals: focus)
-                .accessibilityLabel("\(label), Minuten und Sekunden")
-                .accessibilityIdentifier(identifier)
-                .writingLine(mono: true)
-        }
-    }
-
-    private func lafRow(_ prompt: ReflectionPromptID, number: Int, index: ReflectionAnnotationIndex) -> some View {
-        let filled = !appStore.session.reflection[prompt].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let linked = !index.annotations(for: prompt).isEmpty
-        let active = focusedPrompt == prompt
-
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            MarginMark(text: String(format: "%02d", number), emphasized: active)
-                .frame(width: Space.marginCompact, alignment: .leading)
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(prompt.titleDE)
+            } label: {
+                Text(sizeClass == .regular ? "Video wechseln" : "Video")
                     .font(Typeface.heading)
-                    .foregroundStyle(Ink.primary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(prompt.visionFacetDE)
-                    .font(Typeface.captionSmall)
-                    .foregroundStyle(Ink.tertiary)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Space.m) {
-                    StatusMark("Notiz", kind: filled ? .secured : .open)
-                    StatusMark("Beleg", kind: linked ? .secured : .open)
-                }
-                .padding(.top, Space.xxs)
+                    .foregroundStyle(interface.editedNoteID == nil ? Ink.human : Ink.tertiary)
+                    .fixedSize()
+                    .frame(minWidth: Space.target, minHeight: Space.target, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, Space.m)
-        .padding(.leading, Space.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(active ? Ink.humanWash : Color.clear)
-        .overlay(alignment: .leading) {
-            if active {
-                Rectangle().fill(Ink.human).frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
-    var mediaEvidenceStudio: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            if appStore.session.mediaAssets.isEmpty {
-                VStack(alignment: .leading, spacing: Space.m) {
-                    Text("Noch keine Aufnahme verknüpft")
-                        .font(Typeface.section)
-                        .foregroundStyle(Ink.primary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Nehmen Sie im Bereich 02 Aufnahme auf oder importieren Sie eine lokale MP4-Datei. Zu jeder der vier Fragen gehört mindestens ein Medienbeleg.")
-                        .font(Typeface.prose)
-                        .foregroundStyle(Ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: Space.measure, alignment: .leading)
-                    mediaImportControl
-                }
-                .padding(.vertical, Space.l)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .bottom, spacing: Space.l) {
-                        mediaPicker
-                        mediaImportControl
-                    }
-                    VStack(alignment: .leading, spacing: Space.s) {
-                        mediaPicker
-                        mediaImportControl
-                    }
-                }
-
-                if let selectedAsset {
-                    if hasPlayableSelectedMedia, let player = playback.player {
-                        videoPlayer(player, asset: selectedAsset)
-                        ReflectionPlaybackControls(
-                            playback: playback,
-                            durationMilliseconds: selectedAsset.durationMilliseconds,
-                            rangeStartMilliseconds: $rangeStartMilliseconds
-                        )
-                        gaussianExplorationControl
-                        Rule()
-                        annotationIntervalFields
-                        annotationIntervalActions
-                    } else if isCheckingMedia {
-                        ProgressView {
-                            Text("Videodatei wird geprüft…")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Ink.tertiary)
-                        }
-                    } else {
-                        StatusMark("Die verknüpfte Videodatei fehlt oder kann nicht geöffnet werden.", kind: .attention, prominent: true)
-                            .accessibilityLabel("Videodatei fehlt oder ist beschädigt")
-                    }
-                }
-            }
+            // Another video would drop the change that is being typed.
+            .disabled(interface.editedNoteID != nil)
+            .accessibilityLabel("Video wechseln oder importieren")
+            .accessibilityIdentifier("reflect.mediaPicker")
         }
     }
 
-    private var mediaPicker: some View {
-        LedgerField("Medium") {
-            LedgerMenuPicker(
-                title: "Medium",
-                selection: Binding(
-                    get: { selectedAsset?.id },
-                    set: { selectedAssetID = $0 }
-                ),
-                options: appStore.session.mediaAssets.map { (Optional($0.id), assetLabel($0)) },
-                accessibilityID: "reflect.mediaPicker",
-                mono: true
-            )
+    private var mediaSelection: Binding<UUID?> {
+        Binding(
+            get: { selectedAsset?.id },
+            set: { id in
+                if interface.hasDraft, id != selectedAsset?.id { assetPendingSwitch = id } else { showVideo(id) }
+            }
+        )
+    }
+
+    // MARK: Video
+
+    @ViewBuilder
+    func stage(height: CGFloat) -> some View {
+        if hasPlayableSelectedMedia, let player = playback.player, let selectedAsset {
+            VideoPlayer(player: player)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(Color.black)
+                .accessibilityLabel("Video, \(appStore.session.mediaLabelDE(for: selectedAsset))")
+        } else if isCheckingMedia || hasPlayableSelectedMedia {
+            ProgressView("Videodatei wird geprüft …")
+                .font(Typeface.callout)
+                .foregroundStyle(Ink.secondary)
+                .frame(maxWidth: .infinity, minHeight: max(120, height))
+        } else {
+            VStack(alignment: .leading, spacing: Space.s) {
+                StatusMark("Die Videodatei fehlt oder ist beschädigt", kind: .attention, prominent: true)
+                paragraph("Gesicherte Notizen bleiben lesbar. Neue Stellen lassen sich ohne Video nicht setzen.")
+                if mayImport { importButton(.secondary) }
+            }
+            .padding(.vertical, Space.m)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("reflect.mediaMissing")
         }
     }
 
     @ViewBuilder
-    private var gaussianExplorationControl: some View {
-        if appStore.session.operatingMode == .experimentalResearch {
-            if GaussianExplorationPolicy.permits(appStore.session) {
-                Button {
-                    gaussianLaunchMessage = nil
-                    playback.player?.pause()
-                    gaussianLaunchID = UUID()
-                } label: {
-                    Label(gaussianLaunchID == nil ? "Standbild-Perspektive erkunden · Experiment" : "Freigaben werden gesichert…", systemImage: "viewfinder")
+    func timelineControls(setPointsInTransport: Bool) -> some View {
+        if hasPlayableSelectedMedia, let asset = selectedAsset {
+            VStack(alignment: .leading, spacing: Space.m) {
+                HStack(spacing: Space.m) {
+                    ReflectionTransport(
+                        playback: playback, durationMilliseconds: asset.durationMilliseconds, usesShortcuts: annotationFocus == nil
+                    )
+                    if setPointsInTransport { setPointButtons(fullWidth: false).fixedSize() }
                 }
-                .buttonStyle(InkButtonStyle(kind: .secondary))
-                .disabled(gaussianLaunchID != nil || playback.isSeeking)
-                .accessibilityIdentifier("reflect.gaussian.open")
-                if let gaussianLaunchMessage {
-                    StatusMark(gaussianLaunchMessage, kind: .attention)
+                if let timeline = ReflectionTimeline(
+                    annotations: appStore.session.evidenceAnnotations,
+                    mediaAssetID: asset.id,
+                    durationMilliseconds: asset.durationMilliseconds
+                ) {
+                    ReflectionTimelineView(
+                        timeline: timeline,
+                        playback: playback,
+                        focusedPrompt: interface.focusedPrompt,
+                        selection: interface.annotationSelection,
+                        notes: appStore.session.evidenceAnnotations,
+                        selectedNoteID: selectedNoteID,
+                        editedNoteID: interface.editedNoteID,
+                        showsLaneNames: sizeClass == .regular,
+                        onSeek: seek,
+                        onSelect: openNote,
+                        onFocus: { interface.focusedPrompt = $0 }
+                    )
+                } else {
+                    StatusMark("Die Länge des Videos ist noch nicht bekannt, deshalb fehlt die Zeitleiste.", kind: .open)
                 }
-            } else {
-                Text("Perspektivexperimente benötigen ein aktuelles Forschungsprotokoll sowie Freigaben für Forschung und lokale Reflexion.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(Ink.tertiary)
+                if !setPointsInTransport { setPointButtons(fullWidth: true) }
+            }
+        }
+    }
+
+    private func setPointButtons(fullWidth: Bool) -> some View {
+        let layout = isAccessibilitySize && fullWidth
+            ? AnyLayout(VStackLayout(spacing: Space.s)) : AnyLayout(HStackLayout(spacing: Space.m))
+        let usesShortcuts = annotationFocus == nil
+        return layout {
+            Button("Beginn setzen") { setStart() }
+                .buttonStyle(ActionButtonStyle(kind: .secondary, fullWidth: fullWidth))
+                .keyboardShortcut(usesShortcuts ? KeyboardShortcut("i", modifiers: []) : nil)
+                .disabled(!mayReflect)
+                .accessibilityIdentifier("reflect.setStart")
+            Button("Ende setzen") { setEnd() }
+                .buttonStyle(ActionButtonStyle(kind: .secondary, fullWidth: fullWidth))
+                .keyboardShortcut(usesShortcuts ? KeyboardShortcut("o", modifiers: []) : nil)
+                .disabled(!mayReflect || !interface.annotationSelection.hasStart)
+                .accessibilityIdentifier("reflect.setEnd")
+        }
+    }
+
+    // MARK: No video
+
+    var withoutVideo: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.xl) {
+                pageHeader
+                notices
+                if appStore.mediaImport == nil {
+                    VStack(alignment: .leading, spacing: Space.m) {
+                        Text(emptyText.title)
+                            .font(Typeface.section)
+                            .foregroundStyle(Ink.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        paragraph(emptyText.detail)
+                        if mayReflect {
+                            withoutVideoActions
+                        } else {
+                            missingPurpose("Sie ist nötig für Aufnahme, Videoimport und Notizen.", kind: .primary)
+                        }
+                    }
+                }
+                textsWithoutVideo
+                supportingSections
+            }
+            .padding(.horizontal, pageGutter)
+            .padding(.vertical, Space.xl)
+            .frame(maxWidth: Space.measure + 2 * pageGutter, alignment: .leading)
+            .frame(maxWidth: Space.pageMaximum, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .accessibilityIdentifier("reflect.scroll")
+    }
+
+    private var emptyText: (title: String, detail: String) {
+        let then = "Danach stehen hier das Video, die Zeitleiste und Ihre Notizen."
+        guard appStore.session.hasOpenTake else {
+            return (
+                "Noch kein Video in dieser Sitzung",
+                "Nehmen Sie im Schritt Aufnahme auf oder importieren Sie eine MP4-Datei. \(then)"
+            )
+        }
+        if appStore.takeIsBeingSecured { return ("Die Aufnahme wird noch gesichert", then) }
+        return appStore.unresolvedTakeIDs.isEmpty
+            ? (
+                "Keine Aufnahme gespeichert",
+                "Das ließ sich noch nicht festhalten; die App versucht es beim nächsten Öffnen erneut. Eine MP4-Datei können Sie schon importieren."
+            )
+            : ("Noch kein geprüftes Video", "Übernehmen Sie die unterbrochene Aufnahme oder importieren Sie eine MP4-Datei. \(then)")
+    }
+
+    private var withoutVideoActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.m) { withoutVideoButtons }
+            VStack(alignment: .leading, spacing: Space.s) { withoutVideoButtons }
+        }
+    }
+
+    @ViewBuilder
+    private var withoutVideoButtons: some View {
+        // An interrupted take has to be decided first; until then nothing can be recorded.
+        if !appStore.session.hasOpenTake {
+            Button("Zur Aufnahme") { interface.destination = .live }
+                .buttonStyle(ActionButtonStyle(kind: .primary))
+                .accessibilityIdentifier("reflect.goToCapture")
+        }
+        importButton(.secondary)
+    }
+
+    private func importButton(_ kind: ActionButtonStyle.Kind) -> some View {
+        Button { isImportingMedia = true } label: {
+            Label("Video importieren", systemImage: "square.and.arrow.down")
+        }
+        .buttonStyle(ActionButtonStyle(kind: kind))
+        .accessibilityIdentifier("reflect.importMedia")
+    }
+
+    func missingPurpose(_ consequence: String, kind: ActionButtonStyle.Kind) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            StatusMark("Freigabe „\(ConsentScope.localReflection.titleDE)“ fehlt", kind: .attention, prominent: true)
+            paragraph(consequence)
+            Button("Zur Sitzung", action: onEditSession)
+                .buttonStyle(ActionButtonStyle(kind: kind))
+                .accessibilityIdentifier("reflect.goToSession")
+        }
+    }
+
+    func paragraph(_ text: String) -> some View {
+        HyphenatedText(text)
+            .font(Typeface.callout)
+            .foregroundStyle(Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: Space.measure, alignment: .leading)
+    }
+
+    // MARK: Notices
+
+    /// What needs attention before the notes: errors, a running import, an interrupted take.
+    @ViewBuilder
+    var notices: some View {
+        if let error = appStore.lastStoreError {
+            VStack(alignment: .leading, spacing: 0) {
+                StatusMark(error, kind: .fault)
+                Button("Hinweis schließen") { appStore.lastStoreError = nil }
+                    .buttonStyle(ActionButtonStyle(kind: .quiet))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("reflect.operationError")
+        }
+        if let mediaImport = appStore.mediaImport { importProgress(mediaImport) }
+        interruptedTakeNotice
+        if !mayReflect, hasPlayableSelectedMedia {
+            StatusMark(
+                "Freigabe „\(ConsentScope.localReflection.titleDE)“ fehlt. Das Video lässt sich ansehen, um es vor dem Löschen zu prüfen.",
+                kind: .attention
+            )
+            .accessibilityIdentifier("reflect.playbackWithoutPurpose")
+        }
+    }
+
+    private func importProgress(_ mediaImport: AppStore.MediaImport) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                ProgressView()
+                Text(mediaImport.isCancelling ? "Import wird abgebrochen …" : "„\(mediaImport.fileName)“ wird importiert")
+                    .font(Typeface.heading)
+                    .foregroundStyle(Ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            paragraph(
+                "Die Datei wird kopiert und geprüft. Das kann einige Minuten dauern. "
+                    + (mediaImport.sessionID == appStore.session.id
+                        ? "Sie können inzwischen weiterarbeiten." : "Das Video gehört zu einer anderen Sitzung.")
+            )
+            Button("Import abbrechen") { appStore.cancelMediaImport() }
+                .buttonStyle(ActionButtonStyle(kind: .secondary))
+                .disabled(mediaImport.isCancelling)
+                .accessibilityIdentifier("reflect.cancelImport")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("reflect.importProgress")
+    }
+
+    // MARK: Below the timeline
+
+    var supportingSections: some View {
+        VStack(alignment: .leading, spacing: Space.xl) {
+            experimentalBlock
+            VStack(alignment: .leading, spacing: Space.s) {
+                Rule()
+                Text("Weitergabe")
+                    .font(Typeface.heading)
+                    .foregroundStyle(Ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, Space.m)
+                paragraph("Notizen und Angaben zur Sitzung lassen sich als Metadatenpaket weitergeben. Das Video ist nicht enthalten.")
+                NavigationLink { metadataReview } label: { Text("Weitergabe prüfen") }
+                    .buttonStyle(ActionButtonStyle(kind: .secondary))
+                    .accessibilityIdentifier("reflect.metadataReview")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var experimentalBlock: some View {
+        if appStore.session.operatingMode == .experimentalResearch, hasPlayableSelectedMedia {
+            HypothesisBlock {
+                // Hypotheses describe the take, never an imported video.
+                if selectedAsset?.role == .ownRecorded, let researchSummary {
+                    Text(researchSummary.headlineDE)
+                        .font(Typeface.heading)
+                        .foregroundStyle(Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(researchSummary.facts) { FactRow(key: $0.label, value: $0.value) }
+                    paragraph(researchSummary.limitationDE)
+                }
+                gaussianExplorationControl
+            }
+            .accessibilityLabel("Experimentelle, nicht validierte Hypothese")
+        }
+    }
+
+    func refreshResearchSummary() {
+        researchSummary = appStore.session.hasUsableExperimentalProtocol
+            ? appStore.session.researchTakeSummary(generatorProvenance: BuildProvenanceFactory.export)
+            : nil
+    }
+
+    @ViewBuilder
+    private var gaussianExplorationControl: some View {
+        if GaussianExplorationPolicy.permits(appStore.session) {
+            Button {
+                gaussianLaunchMessage = nil
+                playback.player?.pause()
+                gaussianLaunchID = UUID()
+            } label: {
+                Label(gaussianLaunchID == nil ? "Standbild-Perspektive erkunden" : "Freigaben werden gesichert …", systemImage: "viewfinder")
+            }
+            .buttonStyle(ActionButtonStyle(kind: .secondary))
+            .disabled(gaussianLaunchID != nil || playback.isSeeking)
+            .accessibilityIdentifier("reflect.gaussian.open")
+            if let gaussianLaunchMessage {
+                StatusMark(gaussianLaunchMessage, kind: .attention)
+            }
+        } else {
+            paragraph("Perspektivexperimente benötigen ein aktuelles Forschungsprotokoll sowie Freigaben für Forschung und lokale Reflexion.")
         }
     }
 
@@ -391,163 +408,6 @@ extension ReflectView {
                 ?? "Die Perspektivansicht konnte nicht vorbereitet werden."
         }
     }
-
-    @ViewBuilder
-    private var mediaImportControl: some View {
-        if appStore.session.authorizes(.localReflection) {
-            Button { isImportingMedia = true } label: {
-                Label(isProcessingMediaImport ? "Video wird importiert…" : "Video importieren",
-                      systemImage: isProcessingMediaImport ? "hourglass" : "square.and.arrow.down")
-            }
-            .buttonStyle(InkButtonStyle(kind: .quiet))
-            .disabled(isProcessingMediaImport)
-            .accessibilityIdentifier("reflect.importMedia")
-        } else {
-            StatusMark("Videoimport erfordert eine aktive Freigabe für lokale Reflexion.", kind: .open)
-        }
-    }
-
-    private func videoPlayer(_ player: AVPlayer, asset: SessionMediaAsset) -> some View {
-        GeometryReader { proxy in
-            VideoPlayer(player: player)
-                .frame(width: proxy.size.width, height: proxy.size.width * 9 / 16)
-        }
-        .aspectRatio(16 / 9, contentMode: .fit)
-        .clipShape(Rectangle())
-        .overlay {
-            Rectangle().strokeBorder(Ink.rule, lineWidth: 1)
-        }
-        .accessibilityLabel("Videowiedergabe für \(assetLabel(asset))")
-    }
-
-    @ViewBuilder
-    var experimentalHypotheses: some View {
-        if appStore.session.operatingMode == .experimentalResearch,
-           appStore.session.hasUsableExperimentalProtocol,
-           let snapshot = appStore.session.latestCodingSnapshot {
-            HypothesisBlock(title: "Experimentelle Hypothese · nicht validiert") {
-                Text(snapshot.summaryDE)
-                    .font(Typeface.caption)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let report = appStore.session.researchCaptureReport(
-                    generatorProvenance: BuildProvenanceFactory.export
-                ) {
-                    Text(report.summaryDE)
-                        .font(Typeface.captionSmall)
-                        .foregroundStyle(Ink.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let scaffold = appStore.session.reflectionScaffoldNotes()[focusedPrompt.rawValue] {
-                    Text(scaffold)
-                        .font(Typeface.captionSmall)
-                        .foregroundStyle(Ink.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("Keine pädagogische Bewertung, keine Konfidenzangabe und kein Ersatz für menschliche Kodierung.")
-                    .font(Typeface.captionSmall)
-                    .foregroundStyle(Ink.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityLabel("Experimentelle, nicht validierte Hypothese")
-        }
-    }
-
-    @ViewBuilder
-    func reflectPromptEvidenceControls(for prompt: ReflectionPromptID) -> some View {
-        if selectedAsset == nil {
-            Text("Für diesen Schritt ist noch kein Medium verfügbar.")
-                .font(Typeface.caption)
-                .foregroundStyle(Ink.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else if hasPlayableSelectedMedia {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.m) {
-                    Button("Aktuelle Position verknüpfen") { addAnnotation(for: prompt, wholeAsset: false) }
-                        .buttonStyle(InkButtonStyle(kind: .secondary))
-                    Button("Ganzes Video verknüpfen") { addAnnotation(for: prompt, wholeAsset: true) }
-                        .buttonStyle(InkButtonStyle(kind: .secondary))
-                }
-                VStack(alignment: .leading, spacing: Space.s) {
-                    Button("Aktuelle Position verknüpfen") { addAnnotation(for: prompt, wholeAsset: false) }
-                        .buttonStyle(InkButtonStyle(kind: .secondary))
-                    Button("Ganzes Video verknüpfen") { addAnnotation(for: prompt, wholeAsset: true) }
-                        .buttonStyle(InkButtonStyle(kind: .secondary))
-                }
-            }
-            .disabled(isSavingAnnotation)
-        }
-    }
-
-    /// Linked evidence reads like a transcript: the timecode sits in the margin.
-    @ViewBuilder
-    func reflectEvidenceSummary(for prompt: ReflectionPromptID, index: ReflectionAnnotationIndex) -> some View {
-        let annotations = index.annotations(for: prompt)
-        if annotations.isEmpty {
-            StatusMark("Noch kein Medienbeleg", kind: .open)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                Rule()
-                ForEach(annotations, id: \.id) { annotation in
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-                        MarginMark(text: annotationLabel(annotation))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(width: 96, alignment: .leading)
-                        Image(systemName: "link")
-                            .font(.footnote)
-                            .foregroundStyle(Ink.tertiary)
-                            .accessibilityHidden(true)
-                        Spacer(minLength: Space.s)
-                        Button("Entfernen", role: .destructive) {
-                            appStore.removeAnnotation(id: annotation.id)
-                        }
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(Ink.fault)
-                        .frame(minHeight: Space.target)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Medienbeleg entfernen")
-                    }
-                    Rule()
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    func reflectProgress(index: ReflectionAnnotationIndex) -> some View {
-        let filled = appStore.session.reflection.filledCount
-        let linked = index.linkedPromptCount
-        let complete = reflectionIsComplete(index: index)
-        VStack(alignment: .leading, spacing: Space.m) {
-            Text("\(filled) / 4 Antworten · \(linked) / 4 belegt")
-                .font(Typeface.value)
-                .foregroundStyle(Ink.instrument)
-                .monospacedDigit()
-            HStack(spacing: Space.xs) {
-                ForEach(ReflectionPromptID.allCases) { prompt in
-                    let isFilled = !appStore.session.reflection[prompt]
-                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ZStack {
-                        Rectangle().fill(isFilled ? Ink.human : Color.clear)
-                        Rectangle().strokeBorder(isFilled ? Ink.human : Ink.ruleStrong, lineWidth: 1)
-                    }
-                    .frame(width: 12, height: 12)
-                }
-            }
-            .accessibilityHidden(true)
-            StatusMark(
-                complete ? "Reflexion vollständig" : "Vollständig nach vier Antworten und je einem Medienbeleg",
-                kind: complete ? .secured : .open
-            )
-            Button("Entwurf speichern") {
-                appStore.save()
-            }
-            .buttonStyle(InkButtonStyle(kind: .secondary))
-            .accessibilityIdentifier("reflect.save")
-            .padding(.top, Space.xs)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 }
 
 // MARK: - Interrupted takes
@@ -555,31 +415,27 @@ extension ReflectView {
 extension ReflectView {
     /// A take cut off by app termination is kept until the operator verifies or discards it.
     @ViewBuilder
-    var interruptedTakeNotice: some View {
-        if !interruptedTakeIDs.isEmpty || interruptedTakeMessage != nil {
-            VStack(alignment: .leading, spacing: Space.s) {
-                if !interruptedTakeIDs.isEmpty {
-                    StatusMark("Unterbrochene Aufnahme aufbewahrt, noch nicht geprüft", kind: .attention)
-                    Text("Die App wurde während einer Aufnahme beendet. Die Datei wurde nicht gelöscht. Prüfen und übernehmen Sie sie als Take, oder verwerfen Sie sie ausdrücklich. Bis dahin ist in dieser Sitzung keine neue Aufnahme möglich.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ForEach(interruptedTakeIDs, id: \.self) { transactionID in
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: Space.m) { interruptedTakeActions(for: transactionID) }
-                            VStack(alignment: .leading, spacing: Space.s) { interruptedTakeActions(for: transactionID) }
+    private var interruptedTakeNotice: some View {
+        let takeIDs = appStore.unresolvedTakeIDs
+        if !takeIDs.isEmpty || interface.takeDecisionMessage != nil {
+            VStack(alignment: .leading, spacing: Space.m) {
+                if !takeIDs.isEmpty {
+                    StatusMark("Eine Aufnahme wurde unterbrochen", kind: .attention, prominent: true)
+                    paragraph("Die Aufnahme ließ sich nicht wie sonst sichern, zum Beispiel weil die App beendet wurde. Die Datei ist aufbewahrt, aber noch nicht geprüft. Bis Sie entscheiden, ist in dieser Sitzung keine neue Aufnahme möglich.")
+                    ForEach(takeIDs, id: \.self) { interruptedTake($0, isOnly: takeIDs.count == 1) }
+                    if interface.isDecidingTake {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                            ProgressView()
+                            paragraph("Die Datei wird geprüft. Das kann einige Minuten dauern.")
                         }
-                        .disabled(isResolvingInterruptedTake)
                     }
                 }
-                if let interruptedTakeMessage {
-                    Text(interruptedTakeMessage)
-                        .font(Typeface.caption)
-                        .foregroundStyle(Ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let message = interface.takeDecisionMessage {
+                    StatusMark(message, kind: .neutral)
                         .accessibilityIdentifier("reflect.interruptedTake.message")
                 }
             }
+            .padding(.bottom, Space.s)
             .confirmationDialog(
                 "Unterbrochene Aufnahme endgültig verwerfen?",
                 isPresented: Binding(
@@ -599,25 +455,57 @@ extension ReflectView {
         }
     }
 
+    private func interruptedTake(_ transactionID: UUID, isOnly: Bool) -> some View {
+        let session = appStore.session
+        let take = session.takeManifests.first { $0.id == transactionID }
+        let verdict = take.flatMap { take in
+            take.authorization.map { session.verdict(on: $0, takeEndedAt: take.end(afterMilliseconds: 0)) }
+        } ?? .refuse
+        return VStack(alignment: .leading, spacing: Space.s) {
+            if let take {
+                Text("Aufnahme vom \(take.startedAt.dayAndTimeDE())").font(Typeface.label).foregroundStyle(Ink.primary)
+            }
+            switch verdict {
+            case .keep: EmptyView()
+            case .ask: paragraph("Die Freigabe galt beim Aufnehmen und ist seitdem abgelaufen. Entscheiden Sie, ob das Video trotzdem bleiben darf.")
+            case .refuse: paragraph("Für diese Aufnahme gibt es keine Freigabe mehr. Sie lässt sich nur noch verwerfen.")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.m) { interruptedTakeActions(for: transactionID, isOnly: isOnly, canKeep: verdict != .refuse) }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    interruptedTakeActions(for: transactionID, isOnly: isOnly, canKeep: verdict != .refuse)
+                }
+            }
+            .disabled(interface.isDecidingTake)
+        }
+    }
+
     @ViewBuilder
-    private func interruptedTakeActions(for transactionID: UUID) -> some View {
-        Button("Prüfen und übernehmen") { resolveInterruptedTake(transactionID, discard: false) }
-            .buttonStyle(InkButtonStyle(kind: .primary))
-            .accessibilityIdentifier("reflect.interruptedTake.recover")
+    private func interruptedTakeActions(for transactionID: UUID, isOnly: Bool, canKeep: Bool) -> some View {
+        if canKeep {
+            Button("Prüfen und übernehmen") { resolveInterruptedTake(transactionID, discard: false) }
+                .buttonStyle(ActionButtonStyle(kind: isOnly && selectedAsset == nil ? .primary : .secondary))
+                .accessibilityIdentifier("reflect.interruptedTake.recover")
+        }
         Button("Verwerfen…", role: .destructive) { interruptedTakePendingDiscard = transactionID }
-            .buttonStyle(InkButtonStyle(kind: .destructive))
+            .buttonStyle(ActionButtonStyle(kind: .destructive))
             .accessibilityIdentifier("reflect.interruptedTake.discard")
     }
 
     private func resolveInterruptedTake(_ transactionID: UUID, discard: Bool) {
-        isResolvingInterruptedTake = true
-        interruptedTakeMessage = nil
+        guard !interface.isDecidingTake else { return }
+        let interface = interface, appStore = appStore
+        let sessionID = appStore.session.id
+        interface.isDecidingTake = true
+        interface.takeDecisionMessage = nil
         Task { @MainActor in
-            interruptedTakeMessage = discard
+            let message = discard
                 ? await appStore.discardInterruptedTake(transactionID)
                 : await appStore.recoverInterruptedTake(transactionID)
-            interruptedTakeIDs = await appStore.pendingInterruptedTakeIDs()
-            isResolvingInterruptedTake = false
+            interface.isDecidingTake = false
+            guard appStore.session.id == sessionID else { return }
+            interface.takeDecisionMessage = message
+            announce(message)
         }
     }
 }

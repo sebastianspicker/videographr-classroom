@@ -13,6 +13,7 @@ extension SessionStore {
         var diagnostics: [RecordingArtifactDiagnostic] = []
         /// IDs of every `<UUID>.json` root entry, decodable or not; only a missing file makes a journal an orphan.
         var existingSessionIDs: Set<UUID> = []
+        var interruptedImportSessionIDs: Set<UUID> = []
     }
 
     struct JournalDirectoryReconciliation {
@@ -21,7 +22,11 @@ extension SessionStore {
         var removedFileNames: [String]
     }
 
-    /// deleted because it cannot safely be distinguished from a recoverable recording.
+    /// Removes journals without a session file, and copies of cut-off imports that no session
+    /// references. Everything that belongs to an unreadable session file stays, and so does a movie
+    /// without an import marker: it is only reported by the recording pass, never deleted, because it
+    /// cannot safely be distinguished from a recoverable recording. An artifact that cannot be cleaned
+    /// up is reported and does not stop the others.
     public func reconcilePersistenceArtifacts() throws -> PersistenceArtifactReconciliationReport {
         try queue.sync {
             try validateStoreDirectories()
@@ -30,18 +35,20 @@ extension SessionStore {
             state.existingSessionIDs = try existingSessionIDsForReconciliation()
             try reconcileJournalDirectories(state: &state)
             try reconcileImportedMedia(knownSessions, state: &state)
-            return PersistenceArtifactReconciliationReport(
+            var report = PersistenceArtifactReconciliationReport(
                 removedOrphanJournalFileNames: state.removedJournals.sorted(),
                 removedOrphanCodingJournalFileNames: state.removedCodingJournals.sorted(),
                 removedOrphanImportedFileNames: state.removedImports.sorted(), diagnostics: state.diagnostics
             )
+            report.interruptedImportSessionIDs = state.interruptedImportSessionIDs
+            return report
         }
     }
 
     func knownSessionsForReconciliation() throws -> [UUID: CaptureSession] {
         try FileManager.default.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
             .reduce(into: [:]) { sessions, url in
-                guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent), !(try isSymbolicLink(url)), let session = try? decoder.decode(CaptureSession.self, from: Data(contentsOf: url)), session.id == id else { return }
+                guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent), (try? isSymbolicLink(url)) == false, let session = try? decodedSession(from: Data(contentsOf: url), at: url), session.id == id else { return }
                 sessions[id] = session
             }
     }
@@ -81,7 +88,12 @@ extension SessionStore {
         guard FileManager.default.fileExists(atPath: directory.path) else { return }
         if try isSymbolicLink(directory) { throw SessionStoreError.recordingDirectoryIsSymbolicLink }
         for marker in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where marker.lastPathComponent.hasPrefix(Self.importMarkerPrefix) && marker.lastPathComponent.hasSuffix(Self.importMarkerSuffix) {
-            try reconcileImportedMarker(marker, directory: directory, sessions: sessions, state: &state)
+            do {
+                try reconcileImportedMarker(marker, directory: directory, sessions: sessions, state: &state)
+            } catch {
+                try validateStoreDirectories()
+                state.diagnostics.append(.init(fileName: marker.lastPathComponent, reason: .importCleanupFailed))
+            }
         }
     }
 
@@ -91,7 +103,10 @@ extension SessionStore {
             $0.transaction.finalized.id == identity.assetID
                 && $0.transaction.marker.lastPathComponent == marker.lastPathComponent
         }) { return }
-        if try isSymbolicLink(marker) { throw SessionStoreError.recordingFileIsSymbolicLink }
+        if try isSymbolicLink(marker) {
+            state.diagnostics.append(.init(fileName: marker.lastPathComponent, reason: .artifactIsSymbolicLink)); return
+        }
+        state.interruptedImportSessionIDs.insert(identity.sessionID)
         if sessions[identity.sessionID]?.mediaAssets.contains(where: { $0.id == identity.assetID }) == true { try FileManager.default.removeItem(at: marker); return }
         // A session file that exists but does not decode may still reference this media.
         if sessions[identity.sessionID] == nil, state.existingSessionIDs.contains(identity.sessionID) {
@@ -135,12 +150,9 @@ extension SessionStore {
             try validateMediaAsset(asset, sessionID: sessionID)
             let url = try validatedRecordingURL(for: asset.relativePath)
             if try isSymbolicLink(url) { throw SessionStoreError.recordingFileIsSymbolicLink }
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw SessionStoreError.mediaFileMissing
-            }
-            guard try fileType(at: url) == .typeRegular else {
-                throw SessionStoreError.mediaFileIsNotRegular
-            }
+            // Startup closes takes whose media is missing, so an unreadable attribute must not count.
+            guard let type = try fileType(at: url) else { throw SessionStoreError.mediaFileMissing }
+            guard type == .typeRegular else { throw SessionStoreError.mediaFileIsNotRegular }
             return url
         }
     }
@@ -229,8 +241,12 @@ extension SessionStore {
             open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         }
         guard descriptor >= 0 else {
-            if errno == ELOOP { throw SessionStoreError.importedMediaSourceIsSymbolicLink }
-            throw SessionStoreError.importedMediaSourceIsNotRegularFile
+            switch errno {
+            case ELOOP: throw SessionStoreError.importedMediaSourceIsSymbolicLink
+            case EACCES, EPERM: throw SessionStoreError.importedMediaSourceNotPermitted
+            case ENOENT: throw SessionStoreError.importedMediaSourceMissing
+            default: throw SessionStoreError.importedMediaSourceUnreadable
+            }
         }
         let source = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         do {
@@ -329,7 +345,7 @@ extension SessionStore {
 
     private func validateImportedMediaSize(_ size: Int64) throws {
         guard size > 0 else { throw SessionStoreError.importedMediaSourceIsEmpty }
-        guard size <= Self.maximumImportedMediaBytes else {
+        guard size <= importedMediaByteLimit else {
             throw SessionStoreError.importedMediaSourceTooLarge
         }
     }
@@ -428,7 +444,7 @@ extension SessionStore {
             guard asset.role == .otherImported,
                   let session = try loadSessionMetadata(id: sessionID),
                   session.mediaAssets.contains(where: { $0.id == asset.id })
-            else { throw SessionStoreError.importedMediaAlreadyCommitted }
+            else { throw SessionStoreError.importedMediaNotReferenced }
             let directory = rootDirectory.appendingPathComponent("Recordings", isDirectory: true)
             let marker = importMarkerURL(sessionID: sessionID, assetID: asset.id, in: directory)
             if try isSymbolicLink(marker) { throw SessionStoreError.recordingFileIsSymbolicLink }
@@ -441,7 +457,7 @@ extension SessionStore {
         let url = fileURL(for: id)
         if try isSymbolicLink(url) { throw SessionStoreError.sessionMetadataIsSymbolicLink }
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let session = try decoder.decode(CaptureSession.self, from: Data(contentsOf: url))
+        let session = try decodedSession(from: Data(contentsOf: url), at: url)
         try validateSessionOwnership(session, expectedID: id)
         return session
     }

@@ -85,6 +85,8 @@ public enum RecordingStateMachine {
               session.takeManifests[index].effectiveLifecycleState == .prepared
         else { return false }
         session.takeManifests[index].lifecycleState = .recording
+        // Until now this was the time of preparation.
+        session.takeManifests[index].startedAt = date
         session.updatedAt = date
         return true
     }
@@ -124,7 +126,9 @@ public enum RecordingStateMachine {
         session.mediaAssets[assetIndex].codec = metadata.codec
         session.mediaAssets[assetIndex].resolution = metadata.resolution
         session.mediaAssets[assetIndex].frameRate = metadata.frameRate
-        session.takeManifests[manifestIndex].endedAt = date
+        // An interrupted take can be finalized days after it ended, so its media tells the end.
+        session.takeManifests[manifestIndex].endedAt = session.takeManifests[manifestIndex]
+            .end(afterMilliseconds: metadata.durationMilliseconds)
         session.takeManifests[manifestIndex].durationMilliseconds = metadata.durationMilliseconds
         session.takeManifests[manifestIndex].finalizedAt = date
         session.takeManifests[manifestIndex].lifecycleState = .finalized
@@ -133,7 +137,8 @@ public enum RecordingStateMachine {
         session.takeManifests[manifestIndex].cameraConfiguration["actualResolution"] = metadata.resolution ?? "unavailable"
         session.takeManifests[manifestIndex].cameraConfiguration["actualFrameRate"] = metadata.frameRate.map { String($0) } ?? "unavailable"
         session.takeManifests[manifestIndex].audioConfiguration["finalRoute"] = finalRoute
-        session.closeCaptureTimeline(at: date)
+        session.closeTimelineAtTakeEnd()
+        session.updatedAt = max(session.updatedAt, date)
         return true
     }
 

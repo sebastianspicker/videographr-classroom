@@ -1,8 +1,9 @@
 @preconcurrency import AVFoundation
+import SessionCore
 
 extension SpokenAudioCheckModel {
     func prepareProtectedRecording() -> Bool {
-        cleanupAbandonedFiles()
+        Self.cleanupAbandonedFiles()
         cleanupFile()
         do {
             try reserveProtectedArtifact()
@@ -14,15 +15,18 @@ extension SpokenAudioCheckModel {
         }
     }
 
-    func scheduleRecordingStart() {
+    /// The recorder and a capture session that is still running would compete for the audio session.
+    func scheduleRecordingStart(after captureStop: CaptureStop) {
         preparationTask?.cancel()
         preparationTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled else { return }
-                try self?.beginRecording()
-            } catch is CancellationError {
+            let captureHasStopped = await captureStop.value
+            guard !Task.isCancelled else { return }
+            guard captureHasStopped else {
+                self?.fail("Kamera konnte nicht pausiert werden.")
                 return
+            }
+            do {
+                try self?.beginRecording()
             } catch {
                 self?.fail(error.localizedDescription)
             }
@@ -37,6 +41,7 @@ extension SpokenAudioCheckModel {
         try configureAudioSession()
         let recorder = try makeRecorder(for: protectedRecordingURL())
         self.recorder = recorder
+        checkedInput = currentAudioInput()
         phase = .recording
     }
 
@@ -44,10 +49,16 @@ extension SpokenAudioCheckModel {
         let audioSession = AVAudioSession.sharedInstance()
         try audioSession.setCategory(
             .playAndRecord,
-            mode: .measurement,
-            options: [.defaultToSpeaker, .allowBluetoothHFP]
+            mode: .videoRecording,
+            options: [.defaultToSpeaker]
         )
-        try audioSession.setActive(true)
+        // The capture session picks the built-in microphone that matches the rear camera.
+        let builtIn = audioSession.availableInputs?.first { $0.portType == .builtInMic }
+        if let rear = builtIn?.dataSources?.first(where: { $0.orientation == .back }) {
+            try? builtIn?.setPreferredDataSource(rear)
+        }
+        usesAudioSession = true
+        try setAudioSessionActive(true)
     }
 
     func protectedRecordingURL() throws -> URL {
@@ -67,7 +78,14 @@ extension SpokenAudioCheckModel {
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
         ])
         recorder.delegate = self
-        guard recorder.prepareToRecord(), recorder.record(forDuration: Self.recordingDuration) else {
+        guard recorder.prepareToRecord() else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedDescriptionKey: "Mikrofonaufnahme konnte nicht vorbereitet werden."
+            ])
+        }
+        // The recorder creates the file anew, without the protection it was reserved with.
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: fileURL.path)
+        guard recorder.record(forDuration: Self.recordingDuration) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [
                 NSLocalizedDescriptionKey: "Mikrofonaufnahme konnte nicht gestartet werden."
             ])
@@ -97,10 +115,6 @@ extension SpokenAudioCheckModel {
             fail("Die temporäre Audiodatei wurde nicht vollständig geschrieben.")
             return
         }
-        try? FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.complete],
-            ofItemAtPath: fileURL.path
-        )
         phase = .ready
     }
 
@@ -113,6 +127,10 @@ extension SpokenAudioCheckModel {
         }
         guard successfully else {
             fail("Die Wiedergabe wurde nicht vollständig beendet.")
+            return
+        }
+        guard let checkedInput, let current = currentAudioInput(), checkedInput.isSameMicrophone(as: current) else {
+            fail(SpokenAudioCheckValidity.microphoneChangedDE)
             return
         }
         playbackCompletion?()

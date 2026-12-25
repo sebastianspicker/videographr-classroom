@@ -15,7 +15,6 @@ struct RecordingStartRequest {
     let stagedURL: URL
     let allowDespiteWarnings: Bool
     let readiness: SessionReadiness
-    let plannedDurationMinutes: Int
     let sessionID: UUID
     let transactionID: UUID
     let artifacts: any RecordingArtifactSecuring

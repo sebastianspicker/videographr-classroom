@@ -1,14 +1,11 @@
 import AVFoundation
+import Combine
 import GuidanceEngine
 import QuartzCore
 import SessionCore
 
 extension CaptureSessionController {
-    func configureSession(
-        generation: Int,
-        teachingSituation: TeachingSituationID,
-        rotationAngle: CGFloat
-    ) {
+    func configureSession(generation: Int) {
         guard isActive, activeGeneration == generation else { return }
         session.beginConfiguration()
         let negotiatedPreset = configureSessionPreset()
@@ -20,12 +17,13 @@ extension CaptureSessionController {
             return
         }
 
-        setRotation(rotationAngle, for: videoOutput?.connection(with: .video))
-        setRotation(rotationAngle, for: movieOutput?.connection(with: .video))
+        if let angle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture,
+           let allowed = rotation.deviceTurned(to: angle) {
+            applyRotation(allowed)
+        }
         session.commitConfiguration()
         startConfiguredSession(
             generation: generation,
-            teachingSituation: teachingSituation,
             presetDescription: negotiatedPreset.description
         )
     }
@@ -49,7 +47,17 @@ extension CaptureSessionController {
               session.canAddInput(input)
         else { return false }
         session.addInput(input)
+        followRotation(of: device)
         return true
+    }
+
+    private func followRotation(of device: AVCaptureDevice) {
+        guard rotationCoordinator?.device !== device else { return }
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        rotationCoordinator = coordinator
+        rotationObservation = coordinator
+            .publisher(for: \.videoRotationAngleForHorizonLevelCapture, options: [.new])
+            .sink { [weak self] angle in self?.updateVideoRotation(angle: angle) }
     }
 
     private func installAudioInput() -> Bool {
@@ -63,7 +71,7 @@ extension CaptureSessionController {
 
     private func installCaptureInputs() -> String? {
         guard installVideoInput() else { return "Keine Rückkamera verfügbar." }
-        guard installAudioInput() else { return "Mikrofon nicht verfügbar - Aufnahme bleibt gesperrt." }
+        guard installAudioInput() else { return "Mikrofon nicht verfügbar. Ohne Ton ist keine Aufnahme möglich." }
         return nil
     }
 
@@ -108,7 +116,6 @@ extension CaptureSessionController {
 
     private func startConfiguredSession(
         generation: Int,
-        teachingSituation: TeachingSituationID,
         presetDescription: String
     ) {
         guard isActive, activeGeneration == generation else { return }
@@ -120,9 +127,15 @@ extension CaptureSessionController {
         emitRuntime(.configuration(
             generation,
             videoConfiguration: "\(presetDescription) · tatsächliche Codecs nach Finalisierung",
-            audioRoute: audioRoute
+            audioRoute: audioRoute,
+            audioInput: Self.currentAudioInput()
         ))
-        prepareVision(for: teachingSituation, generation: generation)
+        prepareVision(generation: generation)
+        // An interrupted session does not start, and reports nothing if it was interrupted before.
+        guard session.isRunning else {
+            emitRuntime(.fallback(generation, "Die Kamera ist gerade nicht verfügbar."))
+            return
+        }
         emitRuntime(.sessionStarted(generation))
     }
 }

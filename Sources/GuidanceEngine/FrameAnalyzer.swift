@@ -32,12 +32,10 @@ public struct FrameAnalyzer: Sendable {
         precondition(luminance.count == width * height)
         let frame = FrameLuminanceBuffer(values: luminance, width: width, height: height)
         let regions = FrameRegionMetrics.measure(frame)
-        let board = FrameBoardLocation.measure(frame, regions: regions)
         let exposure = FrameExposureMetrics.measure(frame, regions: regions)
 
         var values = FrameMetrics.Values()
         values.apply(regions: regions)
-        values.apply(board: board)
         values.apply(exposure: exposure)
         return FrameMetrics(values)
     }
@@ -129,11 +127,6 @@ private extension FrameMetrics.Values {
         emptyEdgeFraction = regions.emptyEdgeFraction
     }
 
-    mutating func apply(board: FrameBoardLocation) {
-        boardCenterY = board.centerY
-        boardCenterX = board.centerX
-    }
-
     mutating func apply(exposure: FrameExposureMetrics) {
         ceilingFraction = exposure.ceilingFraction
         floorFraction = exposure.floorFraction
@@ -142,6 +135,5 @@ private extension FrameMetrics.Values {
         edgeEnergy = exposure.edgeEnergy
         clippedHighlightFraction = exposure.clippedHighlightFraction
         clippedShadowFraction = exposure.clippedShadowFraction
-        brightnessCenterY = exposure.brightnessCenterY
     }
 }

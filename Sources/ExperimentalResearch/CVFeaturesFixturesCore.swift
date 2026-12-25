@@ -1,3 +1,5 @@
+// Synthetic frames for tests and the Simulator; not part of the app on a device.
+#if DEBUG || targetEnvironment(simulator)
 import Foundation
 import GuidanceEngine
 
@@ -24,7 +26,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.18
             values.personClusteredness = 0.42
             values.estimatedClusterCount = 2
-            values.faceScaleScore = 0.45
             values.boardTextDensity = 0.55
             values.analysisSucceeded = true
         }
@@ -51,7 +52,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0
             values.personClusteredness = 0
             values.estimatedClusterCount = 0
-            values.faceScaleScore = 0
             values.boardTextDensity = 0
             values.analysisSucceeded = true
         }
@@ -78,7 +78,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.2
             values.personClusteredness = 0.4
             values.estimatedClusterCount = 1
-            values.faceScaleScore = 0.4
             values.boardTextDensity = 0.05
             values.analysisSucceeded = true
         }
@@ -106,7 +105,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0
             values.personClusteredness = 0
             values.estimatedClusterCount = 0
-            values.faceScaleScore = 0
             values.boardTextDensity = 0.4
             values.analysisSucceeded = true
         }
@@ -134,7 +132,6 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.25
             values.personClusteredness = 0.3
             values.estimatedClusterCount = 1
-            values.faceScaleScore = 0.3
             values.boardTextDensity = 0.15
             values.analysisSucceeded = true
         }
@@ -161,9 +158,9 @@ public extension CVFeatures {
             values.personVerticalSpread = 0.22
             values.personClusteredness = 0.55
             values.estimatedClusterCount = 2
-            values.faceScaleScore = 0.5
             values.boardTextDensity = 0.12
             values.analysisSucceeded = true
         }
     }
 }
+#endif

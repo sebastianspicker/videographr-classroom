@@ -20,10 +20,49 @@ public struct SessionStoreFileFailure: Equatable, Sendable {
 public struct SessionStoreListing: Sendable {
     public let sessions: [CaptureSession]
     public let failures: [SessionStoreFileFailure]
+    /// Damaged sessions and ownerless videos the operator may delete.
+    public internal(set) var unreadableItems: [UnreadableStoreItem] = []
 
     public init(sessions: [CaptureSession], failures: [SessionStoreFileFailure]) {
         self.sessions = sessions
         self.failures = failures
+    }
+}
+
+/// Complete journal lines that could not be decoded and are therefore missing from a loaded session.
+/// Describes one read of the journal files and is never persisted.
+public struct SessionJournalStatus: Equatable, Sendable {
+    public let skippedObservationLines: Int
+    public let skippedCodingSnapshotLines: Int
+
+    public init(skippedObservationLines: Int = 0, skippedCodingSnapshotLines: Int = 0) {
+        self.skippedObservationLines = skippedObservationLines
+        self.skippedCodingSnapshotLines = skippedCodingSnapshotLines
+    }
+
+    public var isComplete: Bool { skippedObservationLines == 0 && skippedCodingSnapshotLines == 0 }
+
+    /// Names each damaged journal with its number of unreadable lines, or nil if nothing is missing.
+    public var localizedDescription: String? {
+        let parts = [
+            ("Beobachtungsjournal", skippedObservationLines),
+            ("Kodierungsjournal", skippedCodingSnapshotLines)
+        ].compactMap { name, count -> String? in
+            guard count > 0 else { return nil }
+            return count == 1 ? "Im \(name) ist 1 Zeile unlesbar." : "Im \(name) sind \(count) Zeilen unlesbar."
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+}
+
+/// A session with its journal histories and what could not be read from them.
+public struct LoadedCaptureSession: Equatable, Sendable {
+    public let session: CaptureSession
+    public let journalStatus: SessionJournalStatus
+
+    public init(session: CaptureSession, journalStatus: SessionJournalStatus) {
+        self.session = session
+        self.journalStatus = journalStatus
     }
 }
 
@@ -55,6 +94,9 @@ public enum RecordingArtifactDiagnosticReason: String, Equatable, Hashable, Send
     case stagingRemovalFailed
     case quarantineRestoreFailed
     case quarantineRemovalFailed
+    case artifactAccessFailed
+    case importCleanupFailed
+    case journalRemovalFailed
 
     /// Non-sensitive German status text suitable for the local UI.
     public var localizedDescription: String {
@@ -91,6 +133,12 @@ public enum RecordingArtifactDiagnosticReason: String, Equatable, Hashable, Send
             return "Unterbrochene Medienbereinigung konnte nicht zurückgerollt werden."
         case .quarantineRemovalFailed:
             return "Unterbrochene Medienbereinigung konnte nicht abgeschlossen werden."
+        case .artifactAccessFailed:
+            return "Datei oder zugehörige Medien konnten bei diesem Start nicht geprüft werden."
+        case .importCleanupFailed:
+            return "Unterbrochener Videoimport konnte nicht bereinigt werden."
+        case .journalRemovalFailed:
+            return "Verwaistes Journal konnte nicht bereinigt werden."
         }
     }
 }
@@ -99,6 +147,8 @@ public enum RecordingArtifactDiagnosticReason: String, Equatable, Hashable, Send
 public struct RecordingArtifactReconciliationReport: Equatable, Sendable {
     public struct Values: Sendable {
         public var removedStagingFileNames: [String]
+        /// Partial copies of cut-off imports; no recording is involved.
+        public var removedImportStagingFileNames: [String] = []
         public var restoredQuarantineFileNames: [String] = []
         public var removedQuarantineFileNames: [String] = []
         /// Staged takes interrupted by termination, kept for an explicit operator decision.
@@ -121,15 +171,20 @@ public struct RecordingArtifactReconciliationReport: Equatable, Sendable {
     }
 
     public let removedStagingFileNames: [String]
+    public let removedImportStagingFileNames: [String]
     public let restoredQuarantineFileNames: [String]
     public let removedQuarantineFileNames: [String]
     public let preservedInterruptedTakeFileNames: [String]
     public let relinkedSessionIDs: [UUID]
     public let alreadyLinkedSessionIDs: [UUID]
-    public let diagnostics: [RecordingArtifactDiagnostic]
+    public internal(set) var diagnostics: [RecordingArtifactDiagnostic]
+    /// Sessions with an artifact that this launch had to leave alone. Their takes must not be closed
+    /// as abandoned, because media of a failed take is removed at the next launch.
+    var unsettledSessionIDs: Set<UUID> = []
 
     public init(_ values: Values = Values()) {
         removedStagingFileNames = values.removedStagingFileNames
+        removedImportStagingFileNames = values.removedImportStagingFileNames
         restoredQuarantineFileNames = values.restoredQuarantineFileNames
         removedQuarantineFileNames = values.removedQuarantineFileNames
         preservedInterruptedTakeFileNames = values.preservedInterruptedTakeFileNames
@@ -145,6 +200,9 @@ public struct PersistenceArtifactReconciliationReport: Equatable, Sendable {
     public let removedOrphanCodingJournalFileNames: [String]
     public let removedOrphanImportedFileNames: [String]
     public let diagnostics: [RecordingArtifactDiagnostic]
+    /// Sessions named by a marker of a cut-off import. The markers are removed before the recording
+    /// pass, which needs this to tell a partial copy from an interrupted recording.
+    var interruptedImportSessionIDs: Set<UUID> = []
 
     public init(
         removedOrphanJournalFileNames: [String] = [],
@@ -179,14 +237,19 @@ public enum SessionStoreError: Error, LocalizedError, Equatable, Sendable {
     case recordingArtifactIsNotRegularFile
     case importedMediaSourceIsSymbolicLink
     case importedMediaSourceIsNotRegularFile
+    case importedMediaSourceNotPermitted
+    case importedMediaSourceMissing
+    case importedMediaSourceUnreadable
     case importedMediaSourceIsEmpty
     case importedMediaSourceTooLarge
     case importedMediaInsufficientCapacity
     case importedMediaAlreadyCommitted
+    case importedMediaNotReferenced
     case mediaFileMissing
     case mediaFileIsNotRegular
     case localArtifactPolicyMismatch
     case sessionMetadataRollbackFailed
+    case sessionJournalsDamaged(SessionJournalStatus)
 
     public var errorDescription: String? {
         switch self {
@@ -228,14 +291,22 @@ public enum SessionStoreError: Error, LocalizedError, Equatable, Sendable {
             return "Die zu importierende Mediendatei ist ein symbolischer Link und wurde abgelehnt."
         case .importedMediaSourceIsNotRegularFile:
             return "Die zu importierende Mediendatei ist keine reguläre MP4-Datei."
+        case .importedMediaSourceNotPermitted:
+            return "Für die zu importierende Mediendatei fehlt die Leseberechtigung."
+        case .importedMediaSourceMissing:
+            return "Die zu importierende Mediendatei wurde nicht gefunden."
+        case .importedMediaSourceUnreadable:
+            return "Die zu importierende Mediendatei konnte nicht geöffnet werden."
         case .importedMediaSourceIsEmpty:
             return "Die zu importierende Mediendatei ist leer."
         case .importedMediaSourceTooLarge:
-            return "Die zu importierende Mediendatei überschreitet die lokale Größenbegrenzung."
+            return "Die zu importierende Mediendatei ist zu groß. Sie darf höchstens 20 GB groß sein."
         case .importedMediaInsufficientCapacity:
             return "Für den Medienimport ist nicht genügend freier Speicher mit Sicherheitsreserve verfügbar."
         case .importedMediaAlreadyCommitted:
             return "Ein bereits in Sitzungsmetadaten verknüpftes Medium darf nicht als Import-Rollback gelöscht werden."
+        case .importedMediaNotReferenced:
+            return "Das importierte Medium ist in der Sitzung nicht verknüpft."
         case .mediaFileMissing:
             return "Die verknüpfte Mediendatei fehlt."
         case .mediaFileIsNotRegular:
@@ -244,6 +315,10 @@ public enum SessionStoreError: Error, LocalizedError, Equatable, Sendable {
             return "Die lokale Schutz- und Backup-Richtlinie der Aufnahme konnte nicht bestätigt werden."
         case .sessionMetadataRollbackFailed:
             return "Die vorherige Sitzungsdatei konnte nach einem Speicherfehler nicht sicher wiederhergestellt werden."
+        case let .sessionJournalsDamaged(status):
+            return [status.localizedDescription, "Aus unvollständigen Daten wird kein Forschungspaket erstellt."]
+                .compactMap { $0 }
+                .joined(separator: " ")
         }
     }
 }
@@ -255,6 +330,7 @@ public enum SessionStoreError: Error, LocalizedError, Equatable, Sendable {
 public final class SessionStore: @unchecked Sendable {
     internal enum PersistenceFaultPoint {
         case beforeCodingJournalDeletion
+        case beforeDeletedMediaRemoval
         case afterImportPromotion
     }
 
@@ -289,6 +365,11 @@ public final class SessionStore: @unchecked Sendable {
         let marker: URL
     }
 
+    struct StartupSessionDecode {
+        let data: Data
+        let result: Result<CaptureSession, Error>
+    }
+
     struct ActiveImportedMediaTransaction {
         let transaction: ImportedMediaTransaction
         var destinationIsOwned = false
@@ -308,6 +389,16 @@ public final class SessionStore: @unchecked Sendable {
     var persistenceFaultHook: ((PersistenceFaultPoint) throws -> Void)?
     /// Test-only seam for deterministic occupied-import-destination checks.
     var importedMediaIDFactory: () -> UUID
+    /// Test-only seam for file-attribute failures, which are not the same as a missing file.
+    var fileAttributeHook: ((URL) throws -> Void)?
+    /// Test-only seam that observes each actual decode of a session file.
+    var sessionDecodeHook: ((URL) -> Void)?
+    /// Size limits and free storage; replaced only by tests, which cannot fill a real volume.
+    var importedMediaByteLimit = SessionStore.maximumImportedMediaBytes
+    var journalByteLimit = SessionStore.maximumObservationJournalBytes
+    var importCapacityOverride: Int64?
+    /// Queue-confined; present only while `withStartupDecodeCache` runs.
+    var startupSessionDecodes: [String: StartupSessionDecode]?
     /// Queue-confined reservations keep live imports distinct from abandoned crash artifacts.
     var activeImportedMediaTransactions: [UUID: ActiveImportedMediaTransaction] = [:]
     /// Queue-confined ID index avoids re-decoding the entire JSONL file for every long-take append.

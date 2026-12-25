@@ -25,20 +25,13 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>Videographr nutzt die Kamera für Live-Vorschau und Echtzeit-Hinweise zur Kameraposition bei Unterrichtsvideographien.</string>
+	<string>Videographr nimmt mit der Kamera Unterrichtsvideos auf, speichert sie auf diesem Gerät und zeigt Hinweise zur Kameraposition.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Videographr schützt lokale Unterrichtsvideos, Reflexionen, Export und Löschung durch Geräteauthentifizierung.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Videographr nutzt das Mikrofon für Pegelkontrolle und kontinuierliche Aufnahme (ggf. mit externen Audiogeräten).</string>
+	<string>Videographr nimmt mit dem Mikrofon den Ton des Unterrichts und eine kurze Sprechprobe auf und zeigt den Pegel an.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Videographr nutzt Lage- und Gyroskopdaten für Hinweise zu Kameraneigung und Aufnahmestabilität.</string>
-	<key>UIAppFonts</key>
-	<array>
-		<string>SourceSerif4Display-Semibold.otf</string>
-		<string>SourceSerif4Subhead-Semibold.otf</string>
-		<string>SourceSerif4SmText-Regular.otf</string>
-		<string>SourceSerif4SmText-It.otf</string>
-	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

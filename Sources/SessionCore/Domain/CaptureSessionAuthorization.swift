@@ -1,5 +1,17 @@
 import Foundation
 
+public enum FinishedTakeVerdict: Equatable, Sendable {
+    case keep, ask, refuse
+}
+
+extension CaptureTakeManifest {
+    /// End of the take, as far as its media tells. A stored `startedAt` can lie a moment before the
+    /// authorization was frozen.
+    public func end(afterMilliseconds duration: Int64) -> Date {
+        max(startedAt, authorization?.preparedAt ?? startedAt).addingTimeInterval(Double(max(0, duration)) / 1_000)
+    }
+}
+
 extension CaptureSession {
     /// Revalidates the frozen grant identities; replacement grants cannot authorize an already
     /// prepared transaction retroactively.
@@ -10,6 +22,19 @@ extension CaptureSession {
         ]
         guard requirements.allSatisfy({ $0 }) else { return false }
         return frozenGrantsAuthorize(snapshot, at: date)
+    }
+
+    /// What may happen to a finished take. A withdrawal counts whenever it came. An end date that
+    /// passed after the take only means that somebody has to decide about it.
+    public func verdict(on snapshot: CaptureAuthorizationSnapshot, takeEndedAt end: Date, at now: Date = Date()) -> FinishedTakeVerdict {
+        if authorizes(snapshot, at: now) { return .keep }
+        return authorizes(snapshot, at: end) ? .ask : .refuse
+    }
+
+    /// Whether somebody withdrew the consent of a take. Documenting consent again replaces grants as
+    /// well, but then a current one exists, and an expired grant is not a withdrawn one.
+    public func consentWasWithdrawn(for snapshot: CaptureAuthorizationSnapshot) -> Bool {
+        consentGrants.allSatisfy { $0.withdrawnAt != nil } && consentGrants.contains { snapshot.grantIDs.contains($0.id) }
     }
 
     private func hasValidSnapshotStructure(_ snapshot: CaptureAuthorizationSnapshot, at date: Date) -> Bool {

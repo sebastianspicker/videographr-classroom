@@ -302,6 +302,7 @@ final class AppStoreOptimizationTests: XCTestCase {
         )
         let packageURL = try await builder.build(
             session: exportSession,
+            journalStatus: SessionJournalStatus(),
             exportID: UUID(),
             provenance: BuildProvenanceFactory.export
         )

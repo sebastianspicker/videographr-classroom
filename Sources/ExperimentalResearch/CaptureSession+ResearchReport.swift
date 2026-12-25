@@ -7,9 +7,6 @@ import SessionCore
 extension CaptureSession {
     public func researchCaptureReport(generatorProvenance: BuildProvenance) -> ResearchCaptureReport? {
         guard operatingMode == .experimentalResearch else { return nil }
-        let snapshots = codingSnapshots.isEmpty
-            ? (latestCodingSnapshot.map { [$0] } ?? [])
-            : codingSnapshots
         guard let captureProvenance = buildProvenance?.researchArtifactProvenance,
               let reportProvenance = generatorProvenance.researchArtifactProvenance
         else { return nil }
@@ -19,21 +16,31 @@ extension CaptureSession {
         input.sessionTitle = title
         input.teachingSituation = teachingSituation
         input.analysisFocus = analysisIntent
-        input.snapshots = snapshots
+        input.snapshots = takeSnapshots
         input.captureProvenance = captureProvenance
         input.generatorProvenance = reportProvenance
         return ResearchCaptureReport.build(input)
     }
 
+    /// The report of the whole take, ready to draw. `nil` in evidence-safe mode, without measuring
+    /// points, or when they come from another app version than the recording.
+    public func researchTakeSummary(generatorProvenance: BuildProvenance) -> ResearchTakeSummary? {
+        researchCaptureReport(generatorProvenance: generatorProvenance).map(ResearchTakeSummary.init)
+    }
+
+    private var takeSnapshots: [ResearchCodingSnapshot] {
+        codingSnapshots.isEmpty ? (latestCodingSnapshot.map { [$0] } ?? []) : codingSnapshots
+    }
+
     /// LAF scaffold notes are optional research context, never automatic reflection answers.
     public func reflectionScaffoldNotes() -> [String: String] {
         guard operatingMode == .experimentalResearch,
-              let snapshot = latestCodingSnapshot
+              let snapshot = ResearchCodingSnapshot.wholeTake(takeSnapshots)
         else { return [:] }
         return CodingInformedReflection.scaffoldNotes(
             coding: reflectionCodingResult(from: snapshot),
             scene: reflectionSceneAssessment(from: snapshot),
-            situation: teachingSituation
+            situation: recordedSituation(in: snapshot)
         )
     }
 
@@ -59,11 +66,16 @@ extension CaptureSession {
         )
         let context = PedagogicalCodingResult.Context(
             sceneType: TeachingSceneType(rawValue: snapshot.sceneType) ?? .emptyOrUnusable,
-            teachingSituation: teachingSituation,
+            teachingSituation: recordedSituation(in: snapshot),
             layoutPattern: ClassroomLayoutPattern(rawValue: snapshot.layoutPattern) ?? .unknown,
-            analysisFocus: analysisIntent
+            analysisFocus: snapshot.analysisFocus.flatMap(CodingAnalysisFocus.init(rawValue:)) ?? analysisIntent
         )
         return PedagogicalCodingResult(.init(content: content, context: context))
+    }
+
+    /// The setup can change after the recording.
+    private func recordedSituation(in snapshot: ResearchCodingSnapshot) -> TeachingSituationID {
+        TeachingSituationID(rawValue: snapshot.teachingSituation) ?? teachingSituation
     }
 
     private func reflectionAssignment(

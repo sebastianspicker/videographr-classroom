@@ -3,86 +3,84 @@ import SwiftUI
 import GuidanceEngine
 import SessionCore
 
-/// Live filming surface: camera preview, readiness, prioritized tips, scene/coding panel, record controls.
+/// The capture screen: preview, what needs attention, and the dock with time and record button.
 ///
-/// Presents the environment-injected `LiveStore` with `FilmingGuidancePolicy`.
-/// so continuous classroom takes keep mid-take critical signals without freezing guidance at pre-roll.
+/// It only presents `LiveStore`. Whether a take may start is decided by one `CaptureStartGate`,
+/// which the button, the line under it, the rows and the details sheet all read.
 struct LiveGuidanceView: View {
+    enum Sheet: String, Identifiable {
+        case details, override, spokenCheck
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject var appStore: AppStore
     @EnvironmentObject var liveStore: LiveStore
+    @Environment(InterfaceState.self) var interface
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
-    @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.openURL) var openURL
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject var audioCheck = SpokenAudioCheckModel()
-    /// User override to start recording despite non-critical readiness blockers (research ops).
-    @State var forceRecord = false
-    @State var overrideReason = ""
-    @State var operatorPseudonym = ""
-    @State var inspectorIsVisible = false
-    /// This is set only after the capture owner reports an active take. It is
-    /// presentation state, never an input to the recording transaction.
-    @State var recordingStartedAt: Date?
+    @State var sheet: Sheet?
+    @State var stopQuestionIsVisible = false
+    /// Covers the moment between the press and the first state the store publishes.
+    @State private var startIsPending = false
+    @State private var startRefusal: String?
+    @State private var presence = ScreenPresence()
 
     let filmingPolicy = FilmingGuidancePolicy()
     let onExit: () -> Void
+    let onOpenReflection: () -> Void
 
-    init(onExit: @escaping () -> Void = {}) {
+    init(onExit: @escaping () -> Void = {}, onOpenReflection: @escaping () -> Void = {}) {
         self.onExit = onExit
-    }
-
-    /// Setup + visual + audio gate for the red record button.
-    var readiness: SessionReadiness {
-        appStore.evaluateReadiness(visual: liveStore.guidance, audio: liveStore.audioSample)
-    }
-
-    /// Live pre-roll + mid-take guidance (always re-evaluated from sensors).
-    var filming: FilmingGuidanceSnapshot {
-        filmingPolicy.evaluate(
-            visual: liveStore.guidance,
-            audioSample: liveStore.audioSample,
-            isRecording: liveStore.isRecording
-        )
-    }
-
-    var requiresOverride: Bool {
-        !readiness.canRecord
-            || liveStore.runtimeStatus.hasResourceWarning
-            || !liveStore.runtimeStatus.spokenAudioCheckCompleted
-    }
-
-    var overrideIsValid: Bool {
-        !requiresOverride || (forceRecord && !overrideReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        self.onOpenReflection = onOpenReflection
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let isWide = geo.size.width >= 900 && geo.size.width > geo.size.height
-                && !dynamicTypeSize.isAccessibilitySize
-            VStack(spacing: 0) {
-                liveToolbar
-                ScrollView {
-                    liveStage(previewHeight: isWide
-                        ? max(220, min((geo.size.width - 32) * 9 / 16, geo.size.height - 335))
-                        : (geo.size.width - 32) * 9 / 16)
-                }
-            }
-            .sheet(isPresented: $inspectorIsVisible) {
-                inspectorPane
-                    .presentationDetents([.large])
-            }
-            .roomSurface()
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: inspectorIsVisible)
-            // System tab bar is replaced by DestinationBar in RootTabView.
-            .toolbar(.hidden, for: .tabBar)
+        // In three steps, because one chain of this length is too much for the type checker.
+        followingSession(followingTake(screen))
             .onAppear {
-                if liveStore.isRecording { recordingStartedAt = Date() }
-                operatorPseudonym = appStore.session.consentGrants
-                    .last(where: { $0.authorizes(.collection) })?
-                    .participantGroupPseudonym ?? ""
+                presence.isVisible = true
                 liveStore.synchronizeSession()
                 liveStore.start()
             }
+            .onDisappear {
+                presence.isVisible = false
+                audioCheck.cancel(resumeCapture: false)
+                liveStore.stop()
+            }
+    }
+
+    private var screen: some View {
+        VStack(spacing: 0) {
+            topBar
+            GeometryReader { area in
+                stageArea(CaptureScreenLayout(
+                    width: area.size.width, height: area.size.height,
+                    isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+                ))
+            }
+        }
+        .captureSurface()
+        .sheet(item: $sheet, onDismiss: sheetWasClosed) { sheetContent($0) }
+        .alert("Aufnahme beenden?", isPresented: $stopQuestionIsVisible) {
+            Button("Aufnahme beenden", role: .destructive) { liveStore.stopRecording() }
+            Button("Weiter aufnehmen", role: .cancel) {}
+        } message: {
+            Text("Danach lässt sie sich nicht fortsetzen. In dieser Sitzung ist keine zweite Aufnahme möglich.")
+        }
+    }
+
+    private func followingTake(_ content: some View) -> some View {
+        content
+            .onChange(of: stage, initial: true) { _, stage in stageDidChange(to: stage) }
+            .onChange(of: announcementState) { old, new in
+                if let text = CaptureAnnouncement.textDE(from: old, to: new) { announce(text) }
+            }
+    }
+
+    private func followingSession(_ content: some View) -> some View {
+        content
             .onChange(of: appStore.session.teachingSituation) { _, newValue in
                 liveStore.teachingSituation = newValue
             }
@@ -90,8 +88,7 @@ struct LiveGuidanceView: View {
                 liveStore.analysisFocus = newValue
             }
             .onChange(of: appStore.session.operatingMode) { _, _ in
-                forceRecord = false
-                overrideReason = ""
+                interface.overrideIsAccepted = false
                 liveStore.synchronizeSession()
             }
             .onChange(of: appStore.session.experimentalProtocol) { _, _ in
@@ -100,9 +97,6 @@ struct LiveGuidanceView: View {
             .onChange(of: appStore.session.consentGrants) { _, _ in
                 audioCheck.invalidateIfUnauthorized(for: appStore.session)
                 liveStore.synchronizeSession()
-            }
-            .onChange(of: liveStore.isRecording) { _, isRecording in
-                recordingStartedAt = isRecording ? Date() : nil
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
@@ -113,50 +107,190 @@ struct LiveGuidanceView: View {
                 }
             }
             .onChange(of: appStore.session.id) { _, _ in
-                forceRecord = false
-                overrideReason = ""
+                startRefusal = nil
                 audioCheck.cancel(resumeCapture: false)
                 liveStore.synchronizeSession()
-                operatorPseudonym = appStore.session.consentGrants
-                    .last(where: { $0.authorizes(.collection) })?
-                    .participantGroupPseudonym ?? ""
             }
-            .onDisappear {
-                audioCheck.cancel(resumeCapture: false)
-                liveStore.stop()
-            }
+    }
+
+    private func stageDidChange(to stage: CaptureStage) {
+        if stage != .running { stopQuestionIsVisible = false }
+        // A take can end by itself; what became of it must not stay behind the measurements.
+        if stage == .securing || stage == .ended { sheet = nil }
+        switch stage {
+        case .running: interface.clearOverride()
+        // A refused start keeps the written reason, but the next attempt is a new decision.
+        case .idle: interface.overrideIsAccepted = false
+        case .starting, .securing, .ended: break
         }
     }
 
-    /// Compact format chip for provenance. Never imply a negotiated capture fact
-    /// before AVFoundation has supplied one.
-    var liveFormatLabel: String {
-        let configuration = liveStore.runtimeStatus.videoConfiguration
-        if configuration.isEmpty || configuration == "Noch nicht ausgehandelt" {
-            return "Nicht ausgehandelt"
-        }
-        return configuration
+    /// Swiping the sheet away ends a check in progress, and the camera it paused starts again.
+    private func sheetWasClosed() {
+        // Leaving the area and the app lock also close the sheet, and the camera stays off then.
+        guard presence.isVisible else { return }
+        if audioCheck.blocksCapture { audioCheck.cancel(resumeCapture: true) }
+        if !liveStore.viewWantsLive { liveStore.start() }
     }
 }
 
+// MARK: - State
+
 extension LiveGuidanceView {
-    @MainActor
-    func beginRecording() {
-        Task {
-            await liveStore.beginRecording(
-                readiness: readiness,
-                allowDespiteWarnings: requiresOverride && forceRecord,
-                overrideReason: overrideReason,
-                operatorPseudonym: operatorPseudonym
+    var stage: CaptureStage {
+        CaptureStage(
+            isPreparing: liveStore.isPreparingRecording || startIsPending,
+            isStarting: liveStore.isStartingRecording,
+            isRecording: liveStore.isRecording,
+            isFinalizing: liveStore.isFinalizingRecording,
+            hasEnding: ending != nil
+        )
+    }
+
+    /// A take can still be secured while another session is open; here only the shown session counts.
+    private var latestTakeIsShown: Bool { liveStore.latestTake.map { $0.sessionID == appStore.session.id } ?? true }
+
+    var outcome: TakeOutcome? { latestTakeIsShown ? liveStore.lastTakeOutcome : nil }
+
+    var statusDE: String? {
+        let text = liveStore.recordStatusMessage
+        return outcome == nil && text == liveStore.lastTakeOutcome?.messageDE ? nil : text
+    }
+
+    var takeNotes: [PrioritizedTip] { latestTakeIsShown ? liveStore.takeNotes : [] }
+
+    var endedSeconds: Int? { (latestTakeIsShown ? liveStore.finalRecordingSeconds : nil) ?? ending?.seconds }
+
+    var ending: CaptureEnding? {
+        CaptureEnding(
+            session: appStore.session,
+            hasUnresolvedTake: !appStore.unresolvedTakeIDs.isEmpty,
+            savedTextDE: outcome?.kind == .saved ? outcome?.messageDE : nil,
+            keptTextDE: outcome?.kind == .kept ? outcome?.messageDE : nil,
+            failedTextDE: outcome?.kind == .failed ? outcome?.messageDE : nil
+        )
+    }
+
+    /// Current measurements decide about the start; the screen shows the steadied ones.
+    var readiness: SessionReadiness {
+        appStore.evaluateReadiness(visual: liveStore.rawGuidance, audio: liveStore.audioSample)
+    }
+
+    var startGate: CaptureStartGate { startGate(overrideIsAccepted: interface.overrideIsAccepted) }
+
+    func startGate(overrideIsAccepted: Bool) -> CaptureStartGate {
+        var input = CaptureStartGate.Input(readiness: readiness, runtimeStatus: liveStore.runtimeStatus)
+        input.cameraDenied = cameraIsDenied
+        input.microphoneDenied = microphoneIsDenied
+        input.canRetryCapture = liveStore.canRetryCapture
+        input.spokenCheckIsRunning = audioCheck.blocksCapture
+        input.hasOwnRecording = appStore.session.recordingRelativePath != nil
+            || appStore.session.mediaAssets.contains { $0.role == .ownRecorded }
+        input.hasUnresolvedTake = !appStore.unresolvedTakeIDs.isEmpty
+        input.isSimulator = liveStore.usingSimulatorFallback
+        input.plannedMinutes = appStore.session.plannedDurationMinutes
+        input.experimentalProblemDE = appStore.session.experimentalProblemDE()
+        input.overrideIsAccepted = overrideIsAccepted
+        input.overrideReason = interface.overrideReason
+        input.operatorPseudonym = interface.operatorPseudonym
+        return CaptureStartGate(input)
+    }
+
+    var cameraIsDenied: Bool { [.denied, .restricted].contains(liveStore.authorizationStatus) }
+    var microphoneIsDenied: Bool { [.denied, .restricted].contains(liveStore.microphoneAuthorizationStatus) }
+
+    /// Live pre-roll + mid-take guidance (always re-evaluated from sensors).
+    var filming: FilmingGuidanceSnapshot {
+        filmingPolicy.evaluate(
+            visual: liveStore.guidance,
+            audioSample: liveStore.audioSample,
+            isRecording: liveStore.isRecording
+        )
+    }
+
+    var signals: [CaptureSignal] {
+        switch stage {
+        case .idle:
+            CaptureSignals.beforeTake(
+                gate: startGate, guidance: filming, statusDE: statusDE,
+                failureDE: startRefusal ?? (outcome?.kind == .failed ? outcome?.messageDE : nil)
             )
-            forceRecord = false
-            overrideReason = ""
+        case .running:
+            CaptureSignals.duringTake(status: liveStore.runtimeStatus, guidance: filming)
+        case .starting, .securing, .ended:
+            []
         }
     }
 
-    func formatCapacity(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    var showsExperimentalOutput: Bool {
+        appStore.session.operatingMode == .experimentalResearch && appStore.session.hasUsableExperimentalProtocol
     }
+
+    private var announcementState: CaptureAnnouncement.State {
+        CaptureAnnouncement.State(
+            stage: stage, statusDE: statusDE, outcomeDE: outcome?.messageDE,
+            warnings: CaptureResourceWarning.current(for: liveStore.runtimeStatus)
+        )
+    }
+}
+
+// MARK: - Actions
+
+extension LiveGuidanceView {
+    /// The record button: starts, or asks before it ends the only take of the session.
+    func recordButtonPressed() {
+        if stage == .running {
+            stopQuestionIsVisible = true
+        } else {
+            beginRecording()
+        }
+    }
+
+    func beginRecording() {
+        guard !startIsPending else { return }
+        startIsPending = true
+        startRefusal = nil
+        let usesOverride = interface.overrideIsAccepted && !startGate.reasons.isEmpty
+        Task {
+            await liveStore.beginRecording(
+                readiness: readiness,
+                allowDespiteWarnings: usesOverride,
+                overrideReason: interface.overrideReason,
+                operatorPseudonym: interface.operatorPseudonym
+            )
+            startIsPending = false
+            guard !liveStore.isStartingRecording, !liveStore.isRecording, !liveStore.isFinalizingRecording else { return }
+            startRefusal = liveStore.recordStatusMessage
+            // The next attempt is a new decision, also when the refusal came at once.
+            interface.overrideIsAccepted = false
+            if let startRefusal { announce(startRefusal) }
+        }
+    }
+
+    func perform(_ action: CaptureStartGate.Action) {
+        switch action {
+        case .editSession: onExit()
+        case .runSpokenCheck: sheet = .spokenCheck
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        case .retryCapture: liveStore.retryCapture()
+        case .reviewTake, .openReflection: onOpenReflection()
+        }
+    }
+
+    func startNewSession() {
+        appStore.newSession()
+        onExit()
+    }
+
+    func announce(_ text: String) {
+        AccessibilityNotification.Announcement(text).post()
+    }
+}
+
+/// Whether the area is on screen. A reference, because it is read after the view was removed.
+private final class ScreenPresence {
+    var isVisible = false
 }
 
 #Preview {
@@ -164,4 +298,5 @@ extension LiveGuidanceView {
     LiveGuidanceView()
         .environmentObject(appStore)
         .environmentObject(LiveStore(appStore: appStore))
+        .environment(InterfaceState())
 }

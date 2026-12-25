@@ -6,35 +6,25 @@ extension GuidanceEngine {
     }
 
     private func backlightSeverityTips(_ frame: FrameMetrics) -> [GuidanceTip] {
-        if frame.backlightScore >= config.backlightCriticalScore {
-            return [GuidanceTip((
-                id: "backlight-critical",
-                category: .backlight,
-                severity: .critical,
-                message: "Starkes Gegenlicht: helle Fenster hinter dem Geschehen. Gesichter und Tafel sind unterbelichtet; Details sind schwer erkennbar.",
-                actionHint: "Standort wechseln: Fenster im Rücken oder seitlich der Kamera. Alternativ Vorhänge und manuelle Belichtung auf Tafel/Lehrperson."
-            ))]
-        }
         guard frame.backlightScore >= config.backlightWarningScore else { return [] }
         return [GuidanceTip((
             id: "backlight-warning",
             category: .backlight,
             severity: .warning,
-            message: "Hinweis auf Gegenlicht (hell hinten / dunkel vorne).",
-            actionHint: "Nicht frontal gegen Fenster filmen - 1–2 m seitlich versetzen und Bild helligkeitsmäßig prüfen."
+            message: CaptureObservabilityAssessment.brightnessGapDetailDE,
+            actionHint: CaptureObservabilityAssessment.brightnessGapActionDE
         ))]
     }
 
     private func windowSideTips(_ frame: FrameMetrics) -> [GuidanceTip] {
         guard frame.horizontalBrightnessImbalance > config.imbalanceWarning else { return [] }
         let side = frame.leftBandLuminance > frame.rightBandLuminance ? "links" : "rechts"
-        let move = side == "links" ? "rechts" : "links"
         return [GuidanceTip((
             id: "window-side",
             category: .backlight,
             severity: .info,
-            message: "Einseitig hell (\(side)) - typisch Fensterfront.",
-            actionHint: "Bei Überstrahlung Standort nach \(move) oder Kamera so drehen, dass die hellere Seite nicht den Hauptakteur überstrahlt."
+            message: "Eine Bildseite (\(side)) ist deutlich heller.",
+            actionHint: "Standort so wählen, dass die helle Seite nicht hinter den Personen liegt."
         ))]
     }
 
@@ -47,9 +37,9 @@ extension GuidanceEngine {
         return [GuidanceTip((
             id: "composition-loose",
             category: .composition,
-            severity: .warning,
-            message: "Randbereiche deutlich heller oder dunkler als mittlere Helligkeit.",
-            actionHint: "Bildausschnitt und Belichtung prüfen; bei Bedarf Abstand oder Zoom anpassen, bis die Interaktionszone den Rahmen füllt."
+            severity: .info,
+            message: "Die Randbereiche sind deutlich heller oder dunkler als mittleres Grau.",
+            actionHint: "Bildausschnitt prüfen und bei Bedarf den Abstand ändern."
         ))]
     }
 
@@ -59,8 +49,8 @@ extension GuidanceEngine {
                 id: "too-dark",
                 category: .composition,
                 severity: .warning,
-                message: "Gesamtbild zu dunkel - Mimik und Tafelbild schwer erkennbar.",
-                actionHint: "Raumlicht erhöhen; Gegenlicht vermeiden; ggf. Belichtungskorrektur +0,5 bis +1 EV auf die Tafel."
+                message: "Das Gesamtbild ist sehr dunkel.",
+                actionHint: "Raumlicht einschalten."
             ))]
         }
         guard frame.averageLuminance > config.tooBrightLuminance else { return [] }
@@ -68,8 +58,8 @@ extension GuidanceEngine {
             id: "too-bright",
             category: .composition,
             severity: .info,
-            message: "Gesamtbild sehr hell - Überstrahlung an Fenstern möglich.",
-            actionHint: "Belichtung begrenzen oder Standort ändern, bis Gesichter und Tafel noch Zeichnung behalten."
+            message: "Das Gesamtbild ist sehr hell.",
+            actionHint: "Jalousien an den Fenstern schließen."
         ))]
     }
 
@@ -83,8 +73,8 @@ extension GuidanceEngine {
             id: "highlight-clip",
             category: .composition,
             severity: .warning,
-            message: "Viele überstrahlte Pixel (ca. \(percentText(frame.clippedHighlightFraction))) - Fenster/Leuchten fressen Zeichnung.",
-            actionHint: "Belichtung senken oder Standort so wählen, dass helle Flächen nicht dominieren."
+            message: "Große Bildteile sind überstrahlt, dort fehlen Details.",
+            actionHint: "Standort so wählen, dass helle Flächen weniger Platz einnehmen."
         ))]
     }
 
@@ -94,8 +84,8 @@ extension GuidanceEngine {
             id: "low-contrast",
             category: .composition,
             severity: .info,
-            message: "Geringer Bildkontrast (ca. \(percentText(frame.globalContrast))) - Tafel und Personen schwer trennbar.",
-            actionHint: "Belichtung/Standort prüfen; starkes Gegenlicht vermeiden."
+            message: "Das Bild hat wenig Kontrast.",
+            actionHint: "Licht im Raum oder Standort ändern."
         ))]
     }
 
@@ -106,8 +96,8 @@ extension GuidanceEngine {
             id: "low-structure",
             category: .composition,
             severity: .info,
-            message: "Wenig Kantenstruktur im Bild - häufig unscharf, zu weit oder eine leere Fläche.",
-            actionHint: "Scharf stellen, Abstand und Bildausschnitt prüfen, dann Messwert erneut beobachten."
+            message: "Wenig Struktur im Bild, etwa durch Unschärfe oder eine leere Fläche.",
+            actionHint: "Abstand und Bildausschnitt prüfen."
         ))]
     }
 
@@ -117,8 +107,8 @@ extension GuidanceEngine {
             id: "motion-unstable",
             category: .motion,
             severity: .warning,
-            message: "Gerät bewegt sich zu stark (\(String(format: "%.0f", motion.smoothedAngularSpeed)) °/s gemittelt) - Bilddetails bleiben nicht stabil sichtbar.",
-            actionHint: "Stativ verwenden und festziehen; nicht aus der Hand filmen; vor Start 2–3 s still halten."
+            message: "Die Kamera bewegt sich (\(String(format: "%.0f", motion.smoothedAngularSpeed)) °/s).",
+            actionHint: "Kamera auf ein Stativ setzen und festziehen."
         ))]
     }
 }

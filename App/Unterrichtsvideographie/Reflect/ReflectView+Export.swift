@@ -2,299 +2,263 @@ import SessionCore
 import SwiftUI
 import UIKit
 
+/// The sharing page: what leaves the device, what is still missing, and what was shared before.
 extension ReflectView {
     var metadataReview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.xl) {
-                metadataReviewHeader
-                VStack(alignment: .leading, spacing: 0) {
-                    ProtocolSection("1", "Inhalt") {
-                        exportContents
-                    }
-                    ProtocolSection("2", "Erforderliche Freigaben") {
-                        exportScopes
-                    }
-                    ProtocolSection("3", "Weitergabe") {
-                        export
-                        if let error = appStore.lastStoreError {
-                            StatusMark(error, kind: .fault, prominent: true)
-                                .accessibilityIdentifier("reflect.exportError")
+        let review = StudySharingReview(session: appStore.session, journalProblemDE: appStore.journalProblemDE)
+        return GeometryReader { proxy in
+            let isWide = proxy.size.width >= 900 && !isAccessibilitySize
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.xl) {
+                    PageHeader(
+                        title: "Weitergabe",
+                        summary: "Prüfen Sie, was das Metadatenpaket enthält, bevor Sie es weitergeben."
+                    )
+                    if isWide {
+                        HStack(alignment: .top, spacing: Space.xxxl) {
+                            sharingContents(review)
+                            VStack(alignment: .leading, spacing: 0) {
+                                sharingAction(review)
+                                sharingLog
+                            }
+                            .frame(width: 380)
                         }
-                        exportOutcome
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            // What blocks sharing comes first; otherwise the contents are read first.
+                            if !review.canShare { sharingAction(review) }
+                            sharingContents(review)
+                            if review.canShare { sharingAction(review) }
+                            sharingLog
+                        }
                     }
-                    metadataGrantGuidance
                 }
+                .padding(.horizontal, pageGutter)
+                .padding(.vertical, Space.xl)
+                .frame(maxWidth: Space.pageMaximum, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, pageGutter)
-            .padding(.top, Space.xl)
-            .padding(.bottom, Space.xxl)
-            .frame(maxWidth: Space.pageMaximum, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .scrollDismissesKeyboard(.interactively)
         }
-        .paperSurface()
+        .pageSurface()
         .toolbar(.visible, for: .navigationBar)
         .accessibilityIdentifier("reflect.metadataReviewScreen")
     }
 
-    private var metadataReviewHeader: some View {
-        DocumentHeader(
-            eyebrow: "Metadaten weitergeben",
-            title: "Paket prüfen",
-            summary: "Umfang und Freigaben vor der Systemauswahl prüfen."
-        ) {
-            if appStore.session.canExportExternally {
-                StatusMark("Bereit", kind: .secured)
-            } else {
-                StatusMark("Freigaben prüfen", kind: .attention)
-            }
-        }
-    }
+    // MARK: Contents
 
-    @ViewBuilder
-    var export: some View {
-        if appStore.session.canExportExternally {
-            VStack(alignment: .leading, spacing: Space.s) {
-                Button {
-                    isPreparingExport = true
-                    Task {
-                        defer { isPreparingExport = false }
-                        guard let prepared = await appStore.prepareExportForSharing() else { return }
-                        pendingExportOutcome = prepared
-                        exportOutcomeCoordinator = ExportOutcomeCoordinator(exportID: prepared.id)
-                        preparedExport = prepared
-                    }
-                } label: {
-                    Label(
-                        isPreparingExport ? "Paket wird vorbereitet…" : "Paket erstellen und weitergeben",
-                        systemImage: "square.and.arrow.up"
-                    )
-                }
-                .buttonStyle(InkButtonStyle(kind: .primary))
-                .disabled(isPreparingExport)
-                .accessibilityLabel("Metadatenpaket exportieren")
-
-                Text("Öffnet nach erfolgreicher Vorbereitung die Systemauswahl. Abschluss durch das System ist kein Zustell- oder Lesebeleg.")
-                    .font(Typeface.captionSmall)
-                    .foregroundStyle(Ink.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } else {
-            Text("Die erforderlichen Freigaben sind nicht aktiv. Sekundärnutzung und externe Weitergabe werden nicht aus der Erhebungsfreigabe abgeleitet.")
-                .font(Typeface.proseSmall)
-                .foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: Space.measure, alignment: .leading)
-        }
-    }
-
-    private var metadataGrantGuidance: some View {
-        VStack(alignment: .leading, spacing: Space.s) {
-            Rule()
-            Text("Freigaben bleiben sitzungsbezogen")
-                .font(Typeface.heading)
-                .foregroundStyle(Ink.primary)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.top, Space.l)
-            Text("Erhebungsfreigabe erweitert sich nicht automatisch auf Sekundärnutzung oder externe Weitergabe.")
-                .font(Typeface.proseSmall)
-                .foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: Space.measure, alignment: .leading)
-            Button("Freigaben in der Sitzung bearbeiten") {
-                onEditSession()
-            }
-            .buttonStyle(InkButtonStyle(kind: .secondary))
-            .accessibilityIdentifier("reflect.editSessionGrants")
-            .padding(.top, Space.xs)
-        }
-    }
-
-    private static let packageFiles: [(name: String, description: String)] = [
-        ("session.json", "Sitzungskontext und Freigabemetadaten"),
-        ("annotations.jsonl", "Menschliche Notizen und Zeitbereiche"),
-        ("observations.jsonl", "Technische Beobachtungen"),
-        ("coding-snapshots.jsonl", "Kodierungsschnappschüsse und Herkunft"),
-        ("manifest.json", "Prüfsummen und Herkunft")
-    ]
-
-    private var exportContents: some View {
+    private func sharingContents(_ review: StudySharingReview) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Self.packageFiles, id: \.name) { file in
-                packageLine(file.name, file.description)
+            PageSection("Inhalt des Pakets") {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(review.contentsDE, id: \.self) { line in
+                        Text(line)
+                            .font(Typeface.body)
+                            .foregroundStyle(Ink.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .overlay(alignment: .bottom) { Rule() }
+                    }
+                    Label("Das Video ist nicht enthalten.", systemImage: "video.slash")
+                        .font(Typeface.heading)
+                        .foregroundStyle(Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, Space.m)
+                    paragraph("Die Angaben sind nicht anonym und können sich auf Personen beziehen.")
+                }
             }
-            Label {
-                Text("Nicht enthalten: Videodatei")
-                    .font(Typeface.body.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "video.slash")
+            PageSection("Texte, die weitergegeben werden", note: "Achten Sie auf Namen von Personen. Ändern lassen sich die Texte in der Sitzung und in der Reflexion.") {
+                VStack(alignment: .leading, spacing: 0) {
+                    Rule()
+                    ForEach(review.freeTexts) { item in
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            FieldLabel(item.titleDE)
+                            Text(item.text)
+                                .font(Typeface.body)
+                                .foregroundStyle(Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.vertical, Space.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .bottom) { Rule() }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("reflect.sharedTexts")
             }
-            .foregroundStyle(Ink.primary)
-            .padding(.vertical, Space.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) { Rule(strong: true) }
-            Text("Metadaten sind nicht anonym und können Personenbezug haben. Das Paket enthält keine lokale oder importierte Videodatei.")
-                .font(Typeface.proseSmall)
-                .foregroundStyle(Ink.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: Space.measure, alignment: .leading)
-                .padding(.top, Space.m)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var exportScopes: some View {
-        let required = StudyExportProjection.requiredScopes(for: appStore.session)
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(ConsentScope.allCases, id: \.self) { scope in
-                if required.contains(scope) {
-                    exportScopeRow(scope)
+    // MARK: Action
+
+    private func sharingAction(_ review: StudySharingReview) -> some View {
+        PageSection("Weitergeben") {
+            VStack(alignment: .leading, spacing: Space.l) {
+                scopeList(review)
+                if !review.missingScopes.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        paragraph(
+                            (review.missingScopes.count == 1 ? "Eine Freigabe fehlt. " : "\(review.missingScopes.count) Freigaben fehlen. ")
+                                + "Sie werden in der Sitzung dokumentiert, wenn das Einwilligungsdokument sie enthält."
+                        )
+                        Button("Zur Sitzung", action: onEditSession)
+                            .buttonStyle(ActionButtonStyle(kind: .primary))
+                            .accessibilityIdentifier("reflect.editSessionGrants")
+                    }
+                }
+                if let problem = review.journalProblemDE {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        StatusMark("Messprotokoll beschädigt", kind: .fault, prominent: true)
+                        paragraph("\(problem) Ein unvollständiges Paket wird nicht erstellt.")
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("reflect.journalProblem")
+                }
+                if review.canShare { shareControls }
+                if let error = appStore.lastStoreError {
+                    StatusMark(error, kind: .fault)
+                        .accessibilityIdentifier("reflect.exportError")
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func exportScopeRow(_ scope: ConsentScope) -> some View {
-        let documented = appStore.session.authorizes(scope)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.l) {
-                Text(exportScopeTitle(scope))
-                    .font(Typeface.body)
-                    .foregroundStyle(Ink.primary)
-                Spacer(minLength: Space.m)
-                exportScopeMark(documented)
+    private func scopeList(_ review: StudySharingReview) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            FieldLabel("Nötige Freigaben").padding(.bottom, Space.s)
+            Rule()
+            ForEach(review.requiredScopes, id: \.self) { scope in
+                let isMissing = review.missingScopes.contains(scope)
+                let layout = isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xxs))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.m))
+                layout {
+                    Text(scope.titleDE)
+                        .font(Typeface.body)
+                        .foregroundStyle(Ink.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatusMark(isMissing ? "Fehlt" : "Dokumentiert", kind: isMissing ? .attention : .secured)
+                }
+                .padding(.vertical, 10)
+                .overlay(alignment: .bottom) { Rule() }
+                .accessibilityElement(children: .combine)
             }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(exportScopeTitle(scope))
-                    .font(Typeface.body)
-                    .foregroundStyle(Ink.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                exportScopeMark(documented)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, Space.s + 2)
-        .overlay(alignment: .bottom) { Rule() }
-        .accessibilityElement(children: .combine)
     }
 
-    private func exportScopeMark(_ documented: Bool) -> some View {
-        documented
-            ? StatusMark("dokumentiert", kind: .secured)
-            : StatusMark("fehlt", kind: .attention)
+    private var shareControls: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            FormField("Pseudonym der weitergebenden Person", hint: "Steht nur im Protokoll auf diesem Gerät.") {
+                TextField("Zum Beispiel LK-07", text: Binding(
+                    get: { interface.operatorPseudonym }, set: { interface.operatorPseudonym = $0 }
+                ))
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .fieldInput(mono: true)
+                .accessibilityLabel("Pseudonym der weitergebenden Person")
+                .accessibilityIdentifier("reflect.sharingAuthor")
+            }
+            Button {
+                let pseudonym = interface.operatorPseudonym
+                Task { await appStore.prepareExportForSharing(operatorPseudonym: pseudonym) }
+            } label: {
+                Label(
+                    appStore.isPreparingExport ? "Paket wird erstellt …" : "Metadatenpaket weitergeben",
+                    systemImage: "square.and.arrow.up"
+                )
+            }
+            .buttonStyle(ActionButtonStyle(kind: .primary, fullWidth: true))
+            .disabled(appStore.isPreparingExport || appStore.preparedExport != nil)
+            .accessibilityIdentifier("reflect.share")
+            paragraph("Danach wählen Sie in der Systemauswahl, wohin das Paket geht.")
+        }
     }
+
+    // MARK: Log
 
     @ViewBuilder
-    var exportOutcome: some View {
-        if let event = appStore.session.exportEvents.max(by: { $0.exportedAt < $1.exportedAt }) {
-            let presentation = exportOutcomePresentation(for: event)
-            VStack(alignment: .leading, spacing: Space.s) {
-                StatusMark(presentation.title, kind: presentation.kind, prominent: true)
-                Text(presentation.detail)
-                    .font(Typeface.proseSmall)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: Space.measure, alignment: .leading)
+    private var sharingLog: some View {
+        let events = appStore.session.exportEvents.sorted { $0.exportedAt > $1.exportedAt }
+        if !events.isEmpty {
+            PageSection("Bisherige Weitergaben") {
                 VStack(alignment: .leading, spacing: 0) {
-                    FactRow(key: "Paket", value: "Metadaten ohne Video")
-                    FactRow(key: "Exportvorgang", value: event.status.rawValue, mono: true)
-                    FactRow(
-                        key: "Protokolliert",
-                        value: event.exportedAt.formatted(date: .abbreviated, time: .shortened),
-                        mono: true
-                    )
-                }
-                if let failure = event.failureDescription, !failure.isEmpty {
-                    Text(failure)
-                        .font(Typeface.captionSmall)
-                        .foregroundStyle(Ink.fault)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if event.status == .completed {
-                    Text("Externe Kopien können durch die App nicht zurückgerufen werden.")
-                        .font(Typeface.captionSmall)
-                        .foregroundStyle(Ink.tertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Rule()
+                    ForEach(events) { event in
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            StatusMark(event.status.titleDE, kind: statusKind(of: event.status))
+                            Text(logLine(event))
+                                .font(Typeface.callout)
+                                .foregroundStyle(Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(event.status.detailDE)
+                                .font(Typeface.caption)
+                                .foregroundStyle(Ink.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let failure = event.failureDescription, !failure.isEmpty {
+                                Text(failure)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(Ink.fault)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, Space.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .bottom) { Rule() }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
             }
-            .padding(.top, Space.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("reflect.exportOutcome")
         }
     }
 
-    private func exportScopeTitle(_ scope: ConsentScope) -> String {
-        switch scope {
-        case .collection: return "Erhebung"
-        case .localReflection: return "Lokale Reflexion"
-        case .researchProcessing: return "Forschungsverarbeitung"
-        case .secondaryUse: return "Sekundärnutzung"
-        case .externalSharing: return "Externe Weitergabe"
+    private func logLine(_ event: ExportEvent) -> String {
+        let date = event.exportedAt.formatted(
+            Date.FormatStyle(date: .numeric, time: .shortened, locale: Locale(identifier: "de_DE"))
+        )
+        return event.operatorPseudonym == OperatorIdentity.unnamed ? "\(date), ohne Pseudonym" : "\(date), \(event.operatorPseudonym)"
+    }
+
+    private func statusKind(of status: ExportEventStatus) -> StatusMark.Kind {
+        switch status {
+        case .completed: .secured
+        case .attempted, .outcomeUnknown: .attention
+        case .cancelled: .neutral
+        case .failed: .fault
         }
     }
 
-    private func exportOutcomePresentation(for event: ExportEvent) -> (title: String, detail: String, kind: StatusMark.Kind) {
-        switch event.status {
-        case .completed:
-            return (
-                "Weitergabe vom System bestätigt",
-                "Das System meldet den Vorgang als abgeschlossen. Dies ist kein Nachweis, dass die Datei zugestellt oder gelesen wurde.",
-                .secured
-            )
-        case .attempted:
-            return (
-                "Weitergabe wird noch eingeordnet",
-                "Der vorbereitete Vorgang ist lokal protokolliert. Ein bestätigter Abschluss liegt noch nicht vor.",
-                .attention
-            )
-        case .cancelled:
-            return ("Weitergabe abgebrochen", "Die Systemauswahl wurde ohne bestätigten Abschluss beendet.", .neutral)
-        case .failed:
-            return ("Weitergabe fehlgeschlagen", "Der Fehler ist im lokalen Exportvorgang vermerkt.", .fault)
-        case .outcomeUnknown:
-            return ("Ausgang der Weitergabe unbekannt", "Der Vorgang bleibt lokal als ungeklärt protokolliert.", .attention)
-        }
-    }
+    // MARK: Share sheet
 
-    private func packageLine(_ name: String, _ description: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.l) {
-                Text(name)
-                    .font(Typeface.value)
-                    .foregroundStyle(Ink.instrument)
-                    .frame(width: 220, alignment: .leading)
-                Text(description)
-                    .font(Typeface.callout)
-                    .foregroundStyle(Ink.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    /// The store owns the prepared package, because a lock removes this view. Only closing the sheet
+    /// by hand goes through the setter; when the store closes it, it has recorded the outcome itself.
+    var preparedExport: Binding<AppStore.PreparedExport?> {
+        Binding(
+            get: { appStore.preparedExport },
+            set: { next in
+                guard next == nil, let prepared = appStore.preparedExport else { return }
+                dismissedExport = prepared
+                appStore.preparedExport = nil
             }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(name)
-                    .font(Typeface.value)
-                    .foregroundStyle(Ink.instrument)
-                Text(description)
-                    .font(Typeface.callout)
-                    .foregroundStyle(Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, Space.s + 2)
-        .overlay(alignment: .bottom) { Rule() }
-        .accessibilityElement(children: .combine)
+        )
     }
 
-    func recordCancelledExportIfNeeded() {
-        guard let pending = pendingExportOutcome,
+    func recordDismissedExport() {
+        guard let dismissed = dismissedExport,
               let coordinator = exportOutcomeCoordinator,
-              coordinator.exportID == pending.id
+              coordinator.exportID == dismissed.id
         else { return }
+        dismissedExport = nil
         coordinator.recordDismissal()
         Task { @MainActor in
             await Task.yield()
             guard let outcome = coordinator.dismissalFallbackIfNeeded() else { return }
-            submitExportOutcome(outcome, for: pending, coordinator: coordinator)
+            submitExportOutcome(outcome, for: dismissed, coordinator: coordinator)
         }
     }
 
@@ -313,7 +277,6 @@ extension ReflectView {
               )
         else { return }
         submitExportOutcome(outcome, for: prepared, coordinator: coordinator)
-        preparedExport = nil
     }
 
     func submitExportOutcome(
@@ -328,9 +291,8 @@ extension ReflectView {
                 shareActivityIdentifier: outcome.shareActivityIdentifier,
                 failureDescription: outcome.failureDescription
             )
-            guard exportOutcomeCoordinator === coordinator else { return }
-            pendingExportOutcome = nil
-            exportOutcomeCoordinator = nil
+            announce("Weitergabe: \(appStore.session.exportEvents.first { $0.id == prepared.id }?.status.titleDE ?? "beendet")")
+            if exportOutcomeCoordinator === coordinator { exportOutcomeCoordinator = nil }
         }
     }
 }

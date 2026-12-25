@@ -5,5 +5,6 @@ Upstream: https://github.com/DepthAnything/Depth-Anything-V2
 Conversion: https://huggingface.co/apple/coreml-depth-anything-v2-small
 Pinned revision: cfef6f6f2a70783dedc0bfae40cecbc2052285d3
 License: Apache License 2.0, supplied in DepthAnythingV2-LICENSE.txt.
-The upstream model files are unchanged. Videographr supplies its own frame
+The build compiles the upstream model to Core ML's run-time format; weights and
+network are unchanged. Videographr supplies its own frame
 sampling, relative-depth normalization, Gaussian geometry and rendering code.

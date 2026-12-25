@@ -14,7 +14,6 @@ public struct ClassroomLayoutMetrics: Equatable, Sendable {
         public var verticalSpread = 0.0
         public var clusteredness = 0.0
         public var estimatedClusterCount = 0
-        public var faceScaleScore = 0.0
 
         public init() {}
     }
@@ -27,15 +26,12 @@ public struct ClassroomLayoutMetrics: Equatable, Sendable {
     public var clusteredness: Double
     /// Estimated number of spatial clusters (greedy distance clustering).
     public var estimatedClusterCount: Int
-    /// Average face/person scale as proximity proxy (larger = closer shot). 0…1
-    public var faceScaleScore: Double
 
     public init(_ values: Values = Values()) {
         self.horizontalSpread = min(1, max(0, values.horizontalSpread))
         self.verticalSpread = min(1, max(0, values.verticalSpread))
         self.clusteredness = min(1, max(0, values.clusteredness))
         self.estimatedClusterCount = max(0, values.estimatedClusterCount)
-        self.faceScaleScore = min(1, max(0, values.faceScaleScore))
     }
 
     public static let empty = ClassroomLayoutMetrics()
@@ -84,14 +80,12 @@ public enum ClassroomLayoutAnalyzer: Sendable {
         // High clusteredness = small pairwise distance relative to count.
         let expectedLoose = min(0.55, 0.12 + 0.06 * Double(max(0, centers.count - 1)))
         let clusteredness = min(1, max(0, 1.0 - pairwise / max(0.08, expectedLoose * 1.4)))
-        let faceScale = ClassroomLayoutGeometry.meanFaceScale(input.personRects)
 
         var values = ClassroomLayoutMetrics.Values()
         values.horizontalSpread = hSpread
         values.verticalSpread = vSpread
         values.clusteredness = clusteredness
         values.estimatedClusterCount = clusters
-        values.faceScaleScore = faceScale
         return ClassroomLayoutMetrics(values)
     }
 
@@ -115,7 +109,6 @@ public enum ClassroomLayoutAnalyzer: Sendable {
         values.verticalSpread = 0.2
         values.clusteredness = geometry.clusteredness
         values.estimatedClusterCount = geometry.clusterCount
-        values.faceScaleScore = 0.3
         return ClassroomLayoutMetrics(values)
     }
 

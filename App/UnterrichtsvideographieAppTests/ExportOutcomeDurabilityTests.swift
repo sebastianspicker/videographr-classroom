@@ -13,14 +13,14 @@ final class ExportOutcomeDurabilityTests: XCTestCase {
         let root = try makeRoot()
         let (appStore, sessionID) = try await bootstrappedStore(root: root)
 
-        let prepared = try await prepare(appStore)
+        let prepared = try await prepare(appStore, operatorPseudonym: " R-01 ")
         let attempt = try XCTUnwrap(try reloadedEvents(root: root, sessionID: sessionID).last)
         XCTAssertEqual(attempt.id, prepared.id)
         XCTAssertEqual(attempt.status, .attempted)
         XCTAssertEqual(attempt.shareActivityIdentifier, "pending")
         XCTAssertNil(attempt.completedAt)
         XCTAssertNil(attempt.failureDescription)
-        XCTAssertEqual(attempt.operatorPseudonym, "group-a")
+        XCTAssertEqual(attempt.operatorPseudonym, "R-01")
         XCTAssertEqual(attempt.includedScopes, exportScopes)
         XCTAssertEqual(Set(attempt.fileDigests.keys), Set(StudyPackageContract.expectedContentFiles))
         XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.packageURL.path))
@@ -72,6 +72,40 @@ final class ExportOutcomeDurabilityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.packageURL.path))
     }
 
+    @MainActor
+    func testAResultAfterTheAppWasLockedStillCounts() async throws {
+        let root = try makeRoot()
+        let (appStore, sessionID) = try await bootstrappedStore(root: root)
+        let prepared = try await prepare(appStore)
+
+        await appStore.closeExportWithoutOutcome()
+        XCTAssertEqual(try reloadedEvents(root: root, sessionID: sessionID).map(\.status), [.outcomeUnknown])
+
+        await appStore.recordExportOutcome(
+            prepared, completed: true, shareActivityIdentifier: "com.example.share", failureDescription: nil
+        )
+        await appStore.recordExportOutcome(
+            prepared, completed: false, shareActivityIdentifier: nil, failureDescription: "zu spät"
+        )
+        XCTAssertEqual(try reloadedEvents(root: root, sessionID: sessionID).map(\.status), [.completed])
+    }
+
+    @MainActor
+    func testAPackageThatIsReadyOnlyAfterTheAppWasLeftDoesNotBlockTheNextOne() async throws {
+        let root = try makeRoot()
+        let (appStore, sessionID) = try await bootstrappedStore(root: root)
+        appStore.sceneIsInBackground = true
+        let late = await appStore.prepareExportForSharing()
+        XCTAssertNil(late)
+        XCTAssertNil(appStore.preparedExport)
+        XCTAssertNotNil(appStore.lastStoreError)
+        XCTAssertEqual(try reloadedEvents(root: root, sessionID: sessionID).map(\.status), [.outcomeUnknown])
+
+        appStore.sceneIsInBackground = false
+        await appStore.sceneDidBecomeActive()
+        _ = try await prepare(appStore)
+    }
+
     // MARK: - Helpers
 
     @MainActor
@@ -99,9 +133,31 @@ final class ExportOutcomeDurabilityTests: XCTestCase {
         return (appStore, session.id)
     }
 
+    /// Locking the app removes the share sheet before it can report anything.
     @MainActor
-    private func prepare(_ appStore: AppStore) async throws -> AppStore.PreparedExport {
-        let prepared = await appStore.prepareExportForSharing()
+    func testVanishedShareSheetIsRecordedAsUnknownAndKeepsThePackageForTheReceiver() async throws {
+        let root = try makeRoot()
+        let (appStore, sessionID) = try await bootstrappedStore(root: root)
+        let prepared = try await prepare(appStore)
+        XCTAssertEqual(appStore.preparedExport, prepared)
+
+        await appStore.closeExportWithoutOutcome()
+
+        let event = try XCTUnwrap(try reloadedEvents(root: root, sessionID: sessionID).last)
+        XCTAssertEqual(event.status, .outcomeUnknown)
+        XCTAssertEqual(event.operatorPseudonym, "local-operator", "The filmed group is never named as the operator")
+        XCTAssertNil(appStore.preparedExport)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.packageURL.path))
+
+        await appStore.sceneDidBecomeActive()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.packageURL.path))
+    }
+
+    @MainActor
+    private func prepare(
+        _ appStore: AppStore, operatorPseudonym: String = ""
+    ) async throws -> AppStore.PreparedExport {
+        let prepared = await appStore.prepareExportForSharing(operatorPseudonym: operatorPseudonym)
         XCTAssertNil(appStore.lastStoreError)
         let unwrapped = try XCTUnwrap(prepared)
         addTeardownBlock { try? FileManager.default.removeItem(at: unwrapped.packageURL) }

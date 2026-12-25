@@ -82,6 +82,8 @@ public struct CVFeatures: Equatable, Sendable {
     public var personBoardCoPresence: Double
     /// Temporal stability of recent CV observations (1 = stable; low = flickering). 0...1
     public var observationStability: Double
+    /// False until a second observation exists to compare against; `observationStability` is a placeholder then.
+    public var hasStabilityEstimate: Bool
     /// Horizontal spread of actors (layout structure). 0...1
     public var personHorizontalSpread: Double
     /// Vertical spread of actors. 0...1
@@ -90,8 +92,6 @@ public struct CVFeatures: Equatable, Sendable {
     public var personClusteredness: Double
     /// Estimated spatial cluster count (group structure).
     public var estimatedClusterCount: Int
-    /// Face/person scale as proximity proxy (closer teaching shot). 0...1
-    public var faceScaleScore: Double
     /// OCR/text density on writing surface (structure only). 0...1
     public var boardTextDensity: Double
     /// Temporal change in person coverage vs recent observation (0 stable … 1 large change).
@@ -120,11 +120,11 @@ public struct CVFeatures: Equatable, Sendable {
         public var personCentroidX: Double?
         public var personBoardCoPresence = 0.0
         public var observationStability = 1.0
+        public var hasStabilityEstimate = true
         public var personHorizontalSpread = 0.0
         public var personVerticalSpread = 0.0
         public var personClusteredness = 0.0
         public var estimatedClusterCount = 0
-        public var faceScaleScore = 0.0
         public var boardTextDensity = 0.0
         public var personCoverageDelta = 0.0
         public var secondaryWritingSurfaceSupport = 0.0
@@ -150,11 +150,11 @@ public struct CVFeatures: Equatable, Sendable {
         personCentroidX = values.personCentroidX.map { min(1, max(0, $0)) }
         personBoardCoPresence = min(1, max(0, values.personBoardCoPresence))
         observationStability = min(1, max(0, values.observationStability))
+        hasStabilityEstimate = values.hasStabilityEstimate
         personHorizontalSpread = min(1, max(0, values.personHorizontalSpread))
         personVerticalSpread = min(1, max(0, values.personVerticalSpread))
         personClusteredness = min(1, max(0, values.personClusteredness))
         estimatedClusterCount = max(0, values.estimatedClusterCount)
-        faceScaleScore = min(1, max(0, values.faceScaleScore))
         boardTextDensity = min(1, max(0, values.boardTextDensity))
         personCoverageDelta = min(1, max(0, values.personCoverageDelta))
         secondaryWritingSurfaceSupport = min(1, max(0, values.secondaryWritingSurfaceSupport))

@@ -21,6 +21,13 @@ public struct ConsentGrantDraft: Equatable, Sendable {
         self.participantGroupPseudonym = participantGroupPseudonym
         self.expiresAt = expiresAt
     }
+
+    func repeats(_ grant: ConsentGrant) -> Bool {
+        scopes == grant.scopes && expiresAt == grant.expiresAt
+            && documentIdentifier.trimmed == grant.documentIdentifier
+            && documentVersion.trimmed == grant.documentVersion
+            && participantGroupPseudonym.trimmed == grant.participantGroupPseudonym
+    }
 }
 
 extension CaptureSession {
@@ -36,12 +43,24 @@ extension CaptureSession {
         experimentalProtocol = nil
     }
 
-    /// Replaces active scoped grants while retaining withdrawn records for auditability.
-    /// Every active grant is withdrawn at `now`; a new grant is appended only for a complete draft.
-    public mutating func replaceConsentGrants(with draft: ConsentGrantDraft, at now: Date) {
+    /// True while a take still depends on the grants and mode it was started with. Replacing them
+    /// would read as a withdrawal at finalization, and refused media is removed.
+    public var hasOpenTake: Bool { takeManifests.contains(where: RecordingStateMachine.isFinalizable) }
+
+    /// Withdraws every active grant without documenting a new one.
+    public mutating func withdrawConsentGrants(at now: Date) {
         for index in consentGrants.indices where consentGrants[index].withdrawnAt == nil {
             consentGrants[index].withdrawnAt = now
         }
+    }
+
+    /// Replaces active scoped grants while retaining withdrawn records for auditability.
+    /// Every active grant is withdrawn at `now`; a new grant is appended only for a complete draft.
+    /// A draft that repeats the only active grant changes nothing, so its identity stays valid.
+    public mutating func replaceConsentGrants(with draft: ConsentGrantDraft, at now: Date) {
+        let active = consentGrants.filter { $0.withdrawnAt == nil }
+        if active.count == 1, draft.repeats(active[0]) { return }
+        withdrawConsentGrants(at: now)
         let documentID = draft.documentIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         let version = draft.documentVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         let pseudonym = draft.participantGroupPseudonym.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,9 +74,5 @@ extension CaptureSession {
             values.expiresAt = draft.expiresAt
             consentGrants.append(ConsentGrant(values))
         }
-    }
-
-    public mutating func removeAnnotation(id: EvidenceAnnotation.ID) {
-        evidenceAnnotations.removeAll { $0.id == id }
     }
 }

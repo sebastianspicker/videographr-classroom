@@ -21,7 +21,7 @@ public enum ReadinessBlocker: String, Equatable, Sendable, Identifiable {
         case .visualSampleMissing:
             return "Aktuelles direktes Bildsignal fehlt noch."
         case .visualCritical:
-            return "Kritische Bild-/Lagehinweise (z. B. Gegenlicht, starke Schräglage, zu viel Decke)."
+            return "Kritische Lage oder Belichtung (starke Schräglage oder Neigung, fast schwarzes Bild)."
         case .audioNotReady:
             return "Audio nicht aufnahmebereit (zu leise, still oder übersteuert)."
         case .titleMissing:

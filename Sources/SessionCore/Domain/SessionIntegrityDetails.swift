@@ -157,7 +157,9 @@ public struct StudyExportManifest: Codable, Equatable, Sendable {
         public init() {}
     }
 
-    public static let schemaVersion = 3
+    /// 4: measured take times, coding segments without gaps, and no research protocol in a package of the
+    /// evidence-safe mode.
+    public static let schemaVersion = 4
     public var schemaVersion: Int
     public var sessionID: UUID
     public var generatedAt: Date
@@ -228,6 +230,10 @@ public struct StudyExportProjection: Equatable, Sendable {
             projected.codingSnapshots = []
             projected.codingTimeline = CodingSegmentTimeline()
             projected.experimentalProtocol = nil
+            // The mode of an earlier take stays on record, the protocol it was made under does not leave.
+            for index in projected.takeManifests.indices {
+                projected.takeManifests[index].authorization?.researchProtocolIdentifier = nil
+            }
         }
 
         let annotations = projected.evidenceAnnotations

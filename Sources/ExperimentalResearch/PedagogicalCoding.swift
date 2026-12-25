@@ -33,24 +33,6 @@ public enum IPNDimensionCode: String, Codable, CaseIterable, Sendable, Identifia
         case .experimentation: return "Experimentieren / Hands-on"
         }
     }
-    public var researchNoteDE: String {
-        switch self {
-        case .classroomOrganization:
-            return "IPN: Organisation des Unterrichts; Struktur und Übersichtlichkeit des Lehr-Lern-Geschehens."
-        case .goalOrientation:
-            return "IPN: Zielklarheit/Transparenz - positiv mit kognitiven Lernaspekten assoziiert (Seidel et al. 2006)."
-        case .learningSupport:
-            return "IPN: Lernunterstützung - stärker mit Einstellungen/Interesse verknüpft."
-        case .cognitiveActivation:
-            return "Prozessqualität: kognitiv anregende Aufgaben und Denkprozesse sichtbar machen."
-        case .socialClimate:
-            return "Soziale Einbindung und Interaktionsdichte (TALIS/IPN-nah)."
-        case .errorCulture:
-            return "Proxy aus Dialog-/Unterstützungsstruktur - nicht validierte Fehlerkodierung."
-        case .experimentation:
-            return "IPN Videostudie: Experimentierphasen / hands-on structure as process-quality facet (Seidel et al. 2006)."
-        }
-    }
 }
 /// TIMSS-style instructional / activity structure (lesson-script) codes.
 public enum TIMSSActivityCode: String, Codable, CaseIterable, Sendable, Identifiable {

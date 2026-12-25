@@ -27,9 +27,9 @@ public enum ReflectionPromptID: String, Codable, CaseIterable, Sendable, Identif
         case .lessonGoals:
             return "Worin bestand das zentrale Lernziel dieser Sequenz? Welche Teilziele waren erkennbar?"
         case .studentLearningEvidence:
-            return "Welche konkreten Beobachtungen (Äußerungen, Handlungen, Produkte) zeigen Fortschritt - oder fehlenden Fortschritt - der Lernenden?"
+            return "Welche konkreten Beobachtungen (Äußerungen, Handlungen, Produkte) zeigen Fortschritt oder fehlenden Fortschritt der Lernenden?"
         case .instructionalStrategies:
-            return "Welche Strategien der Lehrperson haben das Lernen unterstützt, welche eher nicht? Belege am Video."
+            return "Welche Strategien der Lehrperson haben das Lernen unterstützt, welche eher nicht? Belegen Sie das am Video."
         case .alternatives:
             return "Welche alternativen Schritte wären möglich? Welche Wirkung auf das Lernen erwarten Sie?"
         }
@@ -40,7 +40,7 @@ public enum ReflectionPromptID: String, Codable, CaseIterable, Sendable, Identif
         switch self {
         case .lessonGoals: return "Beschreiben / Einordnen"
         case .studentLearningEvidence: return "Wahrnehmen + Begründen"
-        case .instructionalStrategies: return "Erklären (wirkung auf Lernen)"
+        case .instructionalStrategies: return "Erklären (Wirkung auf Lernen)"
         case .alternatives: return "Vorhersagen / Alternativen"
         }
     }

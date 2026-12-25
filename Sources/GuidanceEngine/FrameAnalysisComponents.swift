@@ -29,6 +29,22 @@ struct FrameLuminanceBuffer: Sendable {
         return safeRatio(sum, Double(count))
     }
 
+    /// Mean of the matching samples; nil when none matches.
+    func mean(in rect: FrameSampleRect, where predicate: (Double) -> Bool) -> Double? {
+        let xRange = clampedRange(start: rect.x, length: rect.width, limit: width)
+        let yRange = clampedRange(start: rect.y, length: rect.height, limit: height)
+        var sum = 0.0
+        var count = 0
+        for y in yRange {
+            let row = y * width
+            for x in xRange where predicate(values[row + x]) {
+                sum += values[row + x]
+                count += 1
+            }
+        }
+        return count > 0 ? sum / Double(count) : nil
+    }
+
     func matchingFraction(
         in rect: FrameSampleRect,
         predicate: (Double) -> Bool
@@ -68,7 +84,6 @@ struct FrameRegionMetrics: Sendable {
     let topRect: FrameSampleRect
     let bottomRect: FrameSampleRect
     let boardScore: Double
-    let preferDarkBoard: Bool
     let backlightScore: Double
     let horizontalImbalance: Double
     /// Edge-region brightness distance from mid-tone; not a detection of empty image areas.
@@ -107,9 +122,23 @@ struct FrameRegionMetrics: Sendable {
                 right: frame.mean(in: rightRect)
             ),
             midMean: frame.mean(in: midRect),
+            backlightScore: backlightScore(frame, fullRect: fullRect, midRect: midRect),
             rects: FrameRegionRects(mid: midRect, top: topRect, bottom: bottomRect)
         )
         return assemble(input)
+    }
+
+    /// Blown highlights somewhere and a dark remainder in the middle of the image. Brightness alone
+    /// cannot tell a window behind the class from a lit screen in a dark room or lamps above a dark
+    /// board, so this is a reason to look, never a reason to block.
+    private static func backlightScore(
+        _ frame: FrameLuminanceBuffer,
+        fullRect: FrameSampleRect,
+        midRect: FrameSampleRect
+    ) -> Double {
+        let blown = frame.matchingFraction(in: fullRect) { $0 > 0.92 }
+        let subjectMean = frame.mean(in: midRect) { $0 <= 0.92 } ?? 1
+        return min(1, max(0, (0.45 - subjectMean) / 0.30)) * min(1, max(0, blown / 0.10))
     }
 
     private static func assemble(_ input: FrameRegionInput) -> Self {
@@ -119,7 +148,6 @@ struct FrameRegionMetrics: Sendable {
         let darkBoard = max(0, surround - midMean)
         let brightBoard = max(0, midMean - surround)
         let boardScore = min(1, max(darkBoard, brightBoard) * 3.5)
-        let edgeBright = max(bands.left, bands.right, bands.top)
         let edgeMean = surround
         return Self(
             average: input.average,
@@ -132,8 +160,7 @@ struct FrameRegionMetrics: Sendable {
             topRect: input.rects.top,
             bottomRect: input.rects.bottom,
             boardScore: boardScore,
-            preferDarkBoard: darkBoard >= brightBoard,
-            backlightScore: min(1, max(0, edgeBright - midMean) * 2.2),
+            backlightScore: input.backlightScore,
             horizontalImbalance: abs(bands.left - bands.right),
             emptyEdgeFraction: min(1, abs(edgeMean - 0.5) * 1.5 + (1 - boardScore) * 0.2)
         )
@@ -157,37 +184,8 @@ private struct FrameRegionInput: Sendable {
     let average: Double
     let bands: FrameRegionBands
     let midMean: Double
+    let backlightScore: Double
     let rects: FrameRegionRects
-}
-
-struct FrameBoardLocation: Sendable {
-    let centerX: Double
-    let centerY: Double
-
-    static func measure(
-        _ frame: FrameLuminanceBuffer,
-        regions: FrameRegionMetrics
-    ) -> Self {
-        var bestScore = -1.0
-        var center = Self(centerX: 0.5, centerY: 0.45)
-        let stepX = max(1, frame.width / 16)
-        let stepY = max(1, frame.height / 16)
-        let rect = regions.midRect
-        for y in stride(from: rect.y, to: rect.y + rect.height, by: stepY) {
-            for x in stride(from: rect.x, to: rect.x + rect.width, by: stepX) {
-                let value = frame.values[y * frame.width + x]
-                let score = regions.preferDarkBoard ? 1 - value : value
-                if score > bestScore {
-                    bestScore = score
-                    center = Self(
-                        centerX: Double(x) / Double(frame.width),
-                        centerY: Double(y) / Double(frame.height)
-                    )
-                }
-            }
-        }
-        return center
-    }
 }
 
 struct FrameExposureMetrics: Sendable {
@@ -196,7 +194,6 @@ struct FrameExposureMetrics: Sendable {
     let globalContrast: Double
     let clippedHighlightFraction: Double
     let clippedShadowFraction: Double
-    let brightnessCenterY: Double
     let midBandVariance: Double
     let edgeEnergy: Double
 
@@ -209,10 +206,9 @@ struct FrameExposureMetrics: Sendable {
         return Self(
             ceilingFraction: frame.matchingFraction(in: regions.topRect) { $0 > 0.72 },
             floorFraction: frame.matchingFraction(in: regions.bottomRect) { $0 < 0.38 },
-            globalContrast: max(0, scan.maximum - scan.minimum),
+            globalContrast: max(0, scan.percentile(0.95) - scan.percentile(0.05)),
             clippedHighlightFraction: safeRatio(Double(scan.highlightCount), pixelCount),
             clippedShadowFraction: safeRatio(Double(scan.shadowCount), pixelCount),
-            brightnessCenterY: brightnessCenter(scan: scan, height: frame.height),
             midBandVariance: midBandVariance(frame, regions: regions),
             edgeEnergy: horizontalEdgeEnergy(frame)
         )
@@ -224,20 +220,12 @@ struct FrameExposureMetrics: Sendable {
             let row = y * frame.width
             for x in 0..<frame.width {
                 let value = frame.values[row + x]
-                result.minimum = min(result.minimum, value)
-                result.maximum = max(result.maximum, value)
+                result.count(value)
                 if value > 0.92 { result.highlightCount += 1 }
                 if value < 0.08 { result.shadowCount += 1 }
-                result.mass += value
-                result.massY += value * Double(y)
             }
         }
         return result
-    }
-
-    private static func brightnessCenter(scan: FrameGlobalScan, height: Int) -> Double {
-        guard scan.mass > 1e-9 else { return 0.5 }
-        return (scan.massY / scan.mass) / Double(max(1, height - 1))
     }
 
     private static func midBandVariance(
@@ -278,10 +266,23 @@ struct FrameExposureMetrics: Sendable {
 }
 
 private struct FrameGlobalScan: Sendable {
-    var minimum = 1.0
-    var maximum = 0.0
+    var histogram = [Int](repeating: 0, count: 64)
     var highlightCount = 0
     var shadowCount = 0
-    var mass = 0.0
-    var massY = 0.0
+
+    mutating func count(_ value: Double) {
+        guard value.isFinite else { return }
+        histogram[Int(min(63, max(0, value * 64)))] += 1
+    }
+
+    /// Bin center of the requested percentile, so single outlier pixels do not set the contrast.
+    func percentile(_ fraction: Double) -> Double {
+        let target = fraction * Double(histogram.reduce(0, +))
+        var seen = 0
+        for (bin, count) in histogram.enumerated() {
+            seen += count
+            if count > 0, Double(seen) >= target { return (Double(bin) + 0.5) / 64 }
+        }
+        return 0
+    }
 }

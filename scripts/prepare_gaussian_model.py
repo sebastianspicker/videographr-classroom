@@ -36,10 +36,19 @@ def copy_exact_response(response, output, expected_size: int, relative: str) -> 
         raise ValueError(f"Model hash/size mismatch: {relative}")
 
 
+def members(package: Path) -> set[str]:
+    """Files of the package; Finder adds .DS_Store when somebody opens the folder."""
+    return {
+        path.relative_to(package).as_posix()
+        for path in package.rglob("*")
+        if path.is_file() and path.name != ".DS_Store"
+    }
+
+
 def verify(package: Path) -> None:
     if package.is_symlink():
         raise ValueError("Model package must not be a symbolic link.")
-    actual = {path.relative_to(package).as_posix() for path in package.rglob("*") if path.is_file()}
+    actual = members(package)
     if actual != set(FILES):
         raise ValueError("Model package membership does not match the pinned package.")
     for relative, (size, digest) in FILES.items():

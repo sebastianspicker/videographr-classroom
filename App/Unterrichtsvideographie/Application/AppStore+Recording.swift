@@ -7,9 +7,14 @@ import UIKit
 extension AppStore {
     func prepareSessionForRecording(_ preparation: RecordingPreparation) async -> PreparedRecording? {
         guard persistenceIsReady else { return nil }
+        lastStoreError = nil
+        // Consent and mode are fixed from here on, not only once the take is stored.
+        isPreparingTake = true
+        defer { isPreparingTake = false }
         guard await flushPendingChanges() else { return nil }
-        if await !pendingInterruptedTakeIDs().isEmpty {
-            lastStoreError = "Eine unterbrochene Aufnahme wartet in Reflektieren auf Prüfung oder Verwerfen."
+        await refreshUnresolvedTakes()
+        guard unresolvedTakeIDs.isEmpty else {
+            lastStoreError = "Eine unterbrochene Aufnahme wartet in der Reflexion darauf, dass Sie sie übernehmen oder verwerfen."
             return nil
         }
         let preparedAt = Date()
@@ -42,8 +47,8 @@ extension AppStore {
             recordingTransactionsOfThisLaunch.insert(preparation.transactionID)
             let persisted = try await persistPreparedRecording(artifacts)
             applyPersistedSession(persisted)
+            upsertSessionSummary(persisted)
             invalidateCachedPackages(for: persisted.id)
-            await reloadListAsync()
             return PreparedRecording(
                 sessionID: persisted.id,
                 transactionID: preparation.transactionID,
@@ -141,6 +146,7 @@ extension AppStore {
             "negotiated": input.runtimeStatus.videoConfiguration,
             "plannedDurationMinutes": String(input.session.plannedDurationMinutes),
             "batteryPercent": input.runtimeStatus.batteryPercent.map(String.init) ?? "unavailable",
+            "batteryCharging": String(input.runtimeStatus.isCharging),
             "thermalState": input.runtimeStatus.thermalState
         ]
         values.audioConfiguration = [
@@ -190,7 +196,7 @@ extension AppStore {
             sessionID: prepared.sessionID,
             transactionID: prepared.transactionID,
             stagedURL: prepared.stagedURL,
-            reason: "AVFoundation hat den vorbereiteten Start nicht angenommen."
+            reason: "Die Kamera hat den vorbereiteten Start nicht angenommen."
         )
     }
 
@@ -202,12 +208,13 @@ extension AppStore {
     }
 
     func markRecordingBegan(_ transaction: RecordingTransaction) async {
+        let beganAt = Date()
         do {
             let persisted = try await mutateRecordingTransaction(transaction) { target, index in
                 _ = RecordingStateMachine.began(
                     transactionID: target.takeManifests[index].id,
                     in: &target,
-                    at: Date()
+                    at: beganAt
                 )
             }
             if session.id == persisted.id { applyPersistedSession(persisted) }

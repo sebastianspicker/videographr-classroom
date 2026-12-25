@@ -3,7 +3,8 @@ import CryptoKit
 import Foundation
 import SessionCore
 
-actor MediaInspector {
+/// Not an actor: hashing one long file must not hold up another one, such as a take that just ended.
+struct MediaInspector: Sendable {
     struct Metadata: Sendable {
         var durationMilliseconds: Int64
         var sha256: String
@@ -32,19 +33,20 @@ actor MediaInspector {
         }
         return Metadata(
             durationMilliseconds: durationMilliseconds,
-            sha256: try Self.sha256(of: url),
+            sha256: try await Self.sha256(of: url),
             codec: formats.first.map { Self.fourCC(CMFormatDescriptionGetMediaSubType($0)) },
             resolution: "\(width)×\(height)",
             frameRate: frameRate.isFinite && frameRate > 0 ? Double(frameRate) : nil
         )
     }
 
-    private static func sha256(of url: URL) throws -> String {
+    private nonisolated static func sha256(of url: URL) async throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
         var hasMore = true
         while hasMore {
+            try Task.checkCancellation()
             hasMore = try autoreleasepool {
                 guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else { return false }
                 hasher.update(data: chunk)

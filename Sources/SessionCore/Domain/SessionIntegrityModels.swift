@@ -3,7 +3,17 @@ import CryptoKit
 
 /// The data schema written by the current SessionCore implementation.
 public enum SessionSchema: Sendable {
-    public static let currentVersion = 2
+    /// 3: `startedAt` and `endedAt` of a take are measured, and stored coding segments leave their
+    /// snapshots to the journal.
+    public static let currentVersion = 3
+}
+
+/// Saving such a session would drop what this version does not know, so it is not opened at all.
+public struct NewerSessionVersion: LocalizedError, Equatable, Sendable {
+    public let version: Int
+    public var errorDescription: String? {
+        "Die Sitzung stammt aus einer neueren Version der App. Aktualisieren Sie die App, um sie zu öffnen."
+    }
 }
 
 /// Normal operation never presents automated pedagogical hypotheses as validated evidence.
@@ -234,6 +244,8 @@ public struct ExportEvent: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(failureDescription, forKey: .failureDescription)
     }
 
+    /// The first result counts. "Unknown" is no result yet: the system may report one after the app
+    /// chosen for sharing has come to the front.
     @discardableResult
     public mutating func finish(
         status: ExportEventStatus,
@@ -241,7 +253,9 @@ public struct ExportEvent: Codable, Equatable, Identifiable, Sendable {
         failureDescription: String?,
         at date: Date = Date()
     ) -> Bool {
-        guard status != .attempted, self.status == .attempted else { return false }
+        guard status != .attempted, status != self.status,
+              self.status == .attempted || self.status == .outcomeUnknown
+        else { return false }
         self.status = status
         let activity = shareActivityIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.shareActivityIdentifier = activity.isEmpty ? "system-share" : activity

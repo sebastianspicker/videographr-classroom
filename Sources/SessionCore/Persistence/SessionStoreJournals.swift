@@ -1,44 +1,67 @@
 import Foundation
 
+/// Decodable entries of one journal, plus how many complete lines had to be left out.
+struct JournalContents<Entry> {
+    var entries: [Entry] = []
+    var skippedLineCount = 0
+}
+
+/// Frees Foundation's autoreleased read buffers after each block. Without it a long synchronous copy
+/// keeps every block until it returns. Platforms without the Objective-C runtime have no pool to drain.
+private func drainingAutoreleasedMemory<Result>(_ body: () throws -> Result) rethrows -> Result {
+    #if canImport(ObjectiveC)
+    return try autoreleasepool(invoking: body)
+    #else
+    return try body()
+    #endif
+}
+
 extension SessionStore {
     private struct JournalAppendContext {
         let encoder: JSONEncoder
         let handle: FileHandle
         let invalidError: SessionStoreError
     }
-    func mergedWithJournals(_ session: CaptureSession) throws -> CaptureSession {
+
+    func mergedWithJournals(_ session: CaptureSession) throws -> LoadedCaptureSession {
+        let observations = try readObservationJournal(sessionID: session.id)
+        let snapshots = try readCodingSnapshotJournal(sessionID: session.id)
         var merged = session
-        merged.captureObservations = try mergedObservations(
-            inline: session.captureObservations,
-            sessionID: session.id
+        merged.captureObservations = Self.mergedByID(
+            session.captureObservations + observations.entries, id: \.id, date: \.observedAt
         )
-        merged.codingSnapshots = try mergedCodingSnapshots(
-            inline: session.codingSnapshots,
-            sessionID: session.id
+        merged.codingSnapshots = Self.mergedByID(
+            session.codingSnapshots + snapshots.entries, id: \.id, date: \.createdAt
         )
-        if !merged.codingSnapshots.isEmpty {
+        // With damaged lines the stored timeline may hold the only readable copy of a snapshot.
+        let storedTimelineIsBetter = snapshots.skippedLineCount > 0 && !session.codingTimeline.segments.isEmpty
+        if !merged.codingSnapshots.isEmpty, !storedTimelineIsBetter {
             var timeline = CodingSegmentTimeline(minSegmentSeconds: merged.codingTimeline.minSegmentSeconds)
             for snapshot in merged.codingSnapshots {
                 timeline.observe(snapshot: snapshot, at: snapshot.createdAt)
             }
             merged.codingTimeline = timeline
+            merged.closeTimelineAtTakeEnd()
             merged.latestCodingSnapshot = merged.codingSnapshots.last
         }
-        return merged
+        return LoadedCaptureSession(session: merged, journalStatus: SessionJournalStatus(
+            skippedObservationLines: observations.skippedLineCount,
+            skippedCodingSnapshotLines: snapshots.skippedLineCount
+        ))
     }
 
     func mergedObservations(
         inline: [CaptureObservation],
         sessionID: UUID
     ) throws -> [CaptureObservation] {
-        try Self.mergedByID(inline + readObservationJournal(sessionID: sessionID), id: \.id, date: \.observedAt)
+        try Self.mergedByID(inline + readObservationJournal(sessionID: sessionID).entries, id: \.id, date: \.observedAt)
     }
 
     func mergedCodingSnapshots(
         inline: [ResearchCodingSnapshot],
         sessionID: UUID
     ) throws -> [ResearchCodingSnapshot] {
-        try Self.mergedByID(inline + readCodingSnapshotJournal(sessionID: sessionID), id: \.id, date: \.createdAt)
+        try Self.mergedByID(inline + readCodingSnapshotJournal(sessionID: sessionID).entries, id: \.id, date: \.createdAt)
     }
 
     /// Later entries replace earlier ones with the same ID (journal values win: they are the durable
@@ -96,15 +119,15 @@ extension SessionStore {
 
     private func observationJournalIDs(for sessionID: UUID) throws -> Set<UUID> {
         if let cached = observationIDsBySession[sessionID] { return cached }
-        let persisted = Set(try readObservationJournal(sessionID: sessionID).map(\.id))
+        let persisted = Set(try readObservationJournal(sessionID: sessionID).entries.map(\.id))
         observationIDsBySession[sessionID] = persisted
         return persisted
     }
 
-    func readObservationJournal(sessionID: UUID) throws -> [CaptureObservation] {
+    func readObservationJournal(sessionID: UUID) throws -> JournalContents<CaptureObservation> {
         let url = try validatedObservationJournalURL(for: sessionID)
         if try isSymbolicLink(url) { throw SessionStoreError.observationJournalIsSymbolicLink }
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else { return JournalContents() }
         return try readJournalEntries(from: url, invalidError: .observationJournalInvalid)
     }
 
@@ -140,17 +163,17 @@ extension SessionStore {
         try validateStoreDirectories()
     }
 
-    private func codingSnapshotJournalIDs(for sessionID: UUID) throws -> Set<UUID> {
+    func codingSnapshotJournalIDs(for sessionID: UUID) throws -> Set<UUID> {
         if let cached = codingSnapshotIDsBySession[sessionID] { return cached }
-        let persisted = Set(try readCodingSnapshotJournal(sessionID: sessionID).map(\.id))
+        let persisted = Set(try readCodingSnapshotJournal(sessionID: sessionID).entries.map(\.id))
         codingSnapshotIDsBySession[sessionID] = persisted
         return persisted
     }
 
-    func readCodingSnapshotJournal(sessionID: UUID) throws -> [ResearchCodingSnapshot] {
+    func readCodingSnapshotJournal(sessionID: UUID) throws -> JournalContents<ResearchCodingSnapshot> {
         let url = try validatedCodingSnapshotJournalURL(for: sessionID)
         if try isSymbolicLink(url) { throw SessionStoreError.codingSnapshotJournalIsSymbolicLink }
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else { return JournalContents() }
         return try readJournalEntries(from: url, invalidError: .codingSnapshotJournalInvalid)
     }
 
@@ -160,18 +183,31 @@ extension SessionStore {
         removedFileNames: inout [String],
         diagnostics: inout [RecordingArtifactDiagnostic]
     ) throws {
-        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+        let urls: [URL]
+        do {
+            urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch {
+            try validateStoreDirectories()
+            diagnostics.append(.init(fileName: directory.lastPathComponent, reason: .journalRemovalFailed))
+            return
+        }
+        for url in urls {
             guard url.pathExtension == "jsonl",
                   let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
                   !existingSessionIDs.contains(id)
             else { continue }
-            let isSymbolicLink = try isSymbolicLink(url)
-            let isRegularFile = try fileType(at: url) == .typeRegular
-            if isSymbolicLink || !isRegularFile {
-                diagnostics.append(.init(fileName: url.lastPathComponent, reason: .artifactIsSymbolicLink))
-            } else {
-                try FileManager.default.removeItem(at: url)
-                removedFileNames.append(url.lastPathComponent)
+            do {
+                if try isSymbolicLink(url) {
+                    diagnostics.append(.init(fileName: url.lastPathComponent, reason: .artifactIsSymbolicLink))
+                } else if try fileType(at: url) != .typeRegular {
+                    diagnostics.append(.init(fileName: url.lastPathComponent, reason: .unsupportedArtifactType))
+                } else {
+                    try FileManager.default.removeItem(at: url)
+                    removedFileNames.append(url.lastPathComponent)
+                }
+            } catch {
+                try validateStoreDirectories()
+                diagnostics.append(.init(fileName: url.lastPathComponent, reason: .journalRemovalFailed))
             }
         }
     }
@@ -218,47 +254,39 @@ extension SessionStore {
         line.append(0x0A)
         guard line.count - 1 <= Self.maximumObservationLineBytes else { throw context.invalidError }
         let resultingSize = currentSize + Int64(line.count)
-        guard resultingSize <= Int64(Self.maximumObservationJournalBytes) else { throw context.invalidError }
+        guard resultingSize <= Int64(journalByteLimit) else { throw context.invalidError }
         try context.handle.write(contentsOf: line)
         return resultingSize
     }
 
+    /// Reads what can be read and never changes the file. A torn last line was never acknowledged and
+    /// is ignored; any other line that is too long or does not decode is counted, so that one damaged
+    /// line does not lock the session and exports can still refuse incomplete data.
     func readJournalEntries<Entry: Decodable>(
         from url: URL,
         invalidError: SessionStoreError
-    ) throws -> [Entry] {
+    ) throws -> JournalContents<Entry> {
         let data = try validJournalData(at: url, invalidError: invalidError)
-        guard !data.isEmpty else { return [] }
         let newline = UInt8(ascii: "\n")
-        let completeLineCount = completeJournalLineCount(in: data, newline: newline)
+        var contents = JournalContents<Entry>()
+        guard let end = data.lastIndex(of: newline) else { return contents }
         let journalDecoder = SessionCoding.decoder()
-        return try data.split(separator: newline, omittingEmptySubsequences: true)
-            .prefix(completeLineCount)
-            .map { try decodeJournalEntry($0, decoder: journalDecoder, invalidError: invalidError) }
+        for line in data[..<end].split(separator: newline, omittingEmptySubsequences: true) {
+            if line.count <= Self.maximumObservationLineBytes,
+               let entry = try? journalDecoder.decode(Entry.self, from: Data(line)) {
+                contents.entries.append(entry)
+            } else {
+                contents.skippedLineCount += 1
+            }
+        }
+        return contents
     }
 
     private func validJournalData(at url: URL, invalidError: SessionStoreError) throws -> Data {
         guard try fileType(at: url) == .typeRegular,
-              try regularFileSize(at: url) <= Int64(Self.maximumObservationJournalBytes)
+              try regularFileSize(at: url) <= Int64(journalByteLimit)
         else { throw invalidError }
         return try Data(contentsOf: url)
-    }
-
-    private func completeJournalLineCount(in data: Data, newline: UInt8) -> Int {
-        data.last == newline
-            ? data.split(separator: newline, omittingEmptySubsequences: true).count
-            : max(0, data.split(separator: newline, omittingEmptySubsequences: false).count - 1)
-    }
-
-    private func decodeJournalEntry<Entry: Decodable>(
-        _ line: Data.SubSequence, decoder: JSONDecoder, invalidError: SessionStoreError
-    ) throws -> Entry {
-        guard line.count <= Self.maximumObservationLineBytes else { throw invalidError }
-        do {
-            return try decoder.decode(Entry.self, from: Data(line))
-        } catch {
-            throw invalidError
-        }
     }
 
     /// Gets the length of a regular file without following it through a second path lookup.
@@ -294,7 +322,7 @@ extension SessionStore {
     /// that passed capacity admission. Reading continues through EOF so growth is rejected,
     /// rather than silently truncating the imported file at the admitted boundary.
     func streamCopy(source: FileHandle, to staging: URL, admittedSize: Int64) throws {
-        guard admittedSize > 0, admittedSize <= Self.maximumImportedMediaBytes else {
+        guard admittedSize > 0, admittedSize <= importedMediaByteLimit else {
             throw SessionStoreError.importedMediaSourceTooLarge
         }
         guard FileManager.default.createFile(atPath: staging.path, contents: nil) else {
@@ -303,16 +331,19 @@ extension SessionStore {
         let destination = try FileHandle(forWritingTo: staging)
         defer { try? destination.close() }
         var copied: Int64 = 0
-        while true {
+        var hasMore = true
+        while hasMore {
             try Task.checkCancellation()
-            let chunk = try source.read(upToCount: Self.importCopyBufferBytes) ?? Data()
-            guard !chunk.isEmpty else { break }
-            let chunkSize = Int64(chunk.count)
-            guard chunkSize <= admittedSize - copied else {
-                throw SessionStoreError.importedMediaSourceIsNotRegularFile
+            hasMore = try drainingAutoreleasedMemory {
+                guard let chunk = try source.read(upToCount: Self.importCopyBufferBytes), !chunk.isEmpty else { return false }
+                let chunkSize = Int64(chunk.count)
+                guard chunkSize <= admittedSize - copied else {
+                    throw SessionStoreError.importedMediaSourceIsNotRegularFile
+                }
+                copied += chunkSize
+                try destination.write(contentsOf: chunk)
+                return true
             }
-            copied += chunkSize
-            try destination.write(contentsOf: chunk)
         }
         try destination.synchronize()
     }

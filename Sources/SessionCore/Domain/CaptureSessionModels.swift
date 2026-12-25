@@ -32,8 +32,9 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
         public init() {}
     }
 
-    /// Schema version is upgraded on decode; legacy records never gain new consent authority.
-    public var schemaVersion: Int
+    /// Version of the format the record is written in. Decoding brings older records up to date
+    /// without giving them new consent authority, and refuses newer ones.
+    public private(set) var schemaVersion: Int
     public var id: UUID
     public var createdAt: Date
     public var updatedAt: Date
@@ -50,7 +51,8 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
     public var reflection: ReflectionAnswers
     /// Latest research coding snapshot (IPN/TIMSS/GTI + scene/layout) from Live capture.
     public var latestCodingSnapshot: ResearchCodingSnapshot?
-    /// Bounded history of coding snapshots for session-level research reports (max 24).
+    /// Complete history of coding snapshots for session-level research reports. On disk it lives in
+    /// the coding journal, whose file size is the only bound.
     public var codingSnapshots: [ResearchCodingSnapshot]
     /// Continuous-take segment timeline (scene/TIMSS changes).
     public var codingTimeline: CodingSegmentTimeline
@@ -160,10 +162,6 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
         authorizes(.collection) && authorizes(.localReflection)
     }
 
-    public var canExportExternally: Bool {
-        StudyExportProjection.requiredScopes(for: self).allSatisfy { authorizes($0) }
-    }
-
     public var hasUsableExperimentalProtocol: Bool {
         hasUsableExperimentalProtocol(at: Date())
     }
@@ -197,6 +195,22 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
         updatedAt = max(updatedAt, finalizedAt)
     }
 
+    /// Ends the last segment with its take, which the snapshots themselves do not record. The end
+    /// follows from the media length: before version 3, `endedAt` of a recovered take was the time of
+    /// its recovery, possibly days later. A segment that already reaches further is not cut back.
+    mutating func closeTimelineAtTakeEnd() {
+        guard let last = codingTimeline.segments.last,
+              let take = takeManifests.filter({ $0.startedAt <= last.startedAt }).max(by: { $0.startedAt < $1.startedAt }),
+              take.effectiveLifecycleState == .finalized,
+              let duration = mediaAssets.first(where: { $0.id == take.mediaAssetID })?.durationMilliseconds
+        else { return }
+        let measured = take.startedAt.addingTimeInterval(Double(duration) / 1_000)
+        // `startedAt` is a moment before the first frame, so the last snapshot may lie just behind this end.
+        let end = max(take.endedAt.map { min($0, measured) } ?? measured, last.startedAt)
+        guard last.endedAt.map({ end >= $0 }) ?? true else { return }
+        codingTimeline.close(at: end)
+    }
+
     /// Applies interactive form state without replacing capture-owned or append-only fields.
     /// This is the merge boundary used by revision-independent autosave.
     public mutating func mergeDraftFields(from draft: CaptureSession) {
@@ -221,6 +235,9 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
     // Backward-compatible decode: sessions saved before teachingSituation / coding snapshots.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        guard decodedVersion <= SessionSchema.currentVersion else { throw NewerSessionVersion(version: decodedVersion) }
+        schemaVersion = SessionSchema.currentVersion
         id = try c.decode(UUID.self, forKey: .id)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
@@ -240,8 +257,6 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
         codingSnapshots = try c.decodeIfPresent([ResearchCodingSnapshot].self, forKey: .codingSnapshots) ?? []
         codingTimeline = try c.decodeIfPresent(CodingSegmentTimeline.self, forKey: .codingTimeline)
             ?? CodingSegmentTimeline()
-        let decodedVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        schemaVersion = decodedVersion
         operatingMode = try c.decodeIfPresent(OperatingMode.self, forKey: .operatingMode) ?? .evidenceSafe
         experimentalProtocol = try c.decodeIfPresent(ResearchProtocolReference.self, forKey: .experimentalProtocol)
         mediaAssets = try c.decodeIfPresent([SessionMediaAsset].self, forKey: .mediaAssets) ?? []
@@ -254,8 +269,8 @@ public struct CaptureSession: Codable, Equatable, Identifiable, Sendable {
         exportEvents = try c.decodeIfPresent([ExportEvent].self, forKey: .exportEvents) ?? []
         buildProvenance = try c.decodeIfPresent(BuildProvenance.self, forKey: .buildProvenance)
         // Decoding remains non-mutating; legacy media is synthesized in memory and persisted by the next save.
-        if decodedVersion < SessionSchema.currentVersion,
-           mediaAssets.isEmpty,
+        // Startup can link a recording to a session that never listed its media, whatever its version.
+        if mediaAssets.isEmpty, takeManifests.isEmpty,
            let recordingRelativePath {
             var values = SessionMediaAsset.Values()
             values.id = id  // stable across decodes, so annotations keep pointing at this asset

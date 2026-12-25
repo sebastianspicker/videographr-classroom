@@ -87,7 +87,8 @@ def verify_file_membership() -> list[str]:
     actual_files = sorted(
         path.relative_to(DEMO_DIR).as_posix()
         for path in DEMO_DIR.rglob("*")
-        if path.is_file()
+        # Finder adds .DS_Store when somebody opens the folder; Git ignores it.
+        if path.is_file() and path.name != ".DS_Store"
     )
     missing = sorted(set(REQUIRED_FILES) - set(actual_files))
     unexpected = sorted(relative for relative in actual_files if not is_allowed_extra(relative) and relative not in REQUIRED_FILES)
@@ -126,6 +127,8 @@ def common_element_failures(parser: DemoHTMLParser, page: str, allow_images: boo
     for tag, attrs in parser.tags:
         if tag in MEDIA_TAGS and not (tag == "img" and allow_images):
             failures.append(f"{page}: {tag} elements are not allowed in the static demo")
+        if tag == "style" or "style" in attrs:
+            failures.append(f"{page}: inline CSS in <{tag}> is not allowed, use styles.css")
         if tag == "base":
             failures.append(f"{page}: base elements are not allowed in the static demo")
         if tag == "meta" and attrs.get("http-equiv", "").lower() == "refresh":

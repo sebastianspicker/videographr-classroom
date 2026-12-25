@@ -8,24 +8,6 @@ struct ReflectionMediaRequest: Equatable {
     let assets: [SessionMediaAsset]
 }
 
-/// Derived once per content render, independently of playback clock updates.
-struct ReflectionAnnotationIndex {
-    private let groups: [String: [EvidenceAnnotation]]
-
-    init(_ annotations: [EvidenceAnnotation]) {
-        groups = Dictionary(grouping: annotations, by: \.promptIdentifier)
-            .mapValues { $0.sorted { $0.createdAt < $1.createdAt } }
-    }
-
-    func annotations(for prompt: ReflectionPromptID) -> [EvidenceAnnotation] {
-        groups[prompt.rawValue] ?? []
-    }
-
-    var linkedPromptCount: Int {
-        ReflectionPromptID.allCases.reduce(0) { $0 + (groups[$1.rawValue]?.isEmpty == false ? 1 : 0) }
-    }
-}
-
 /// Only the clock and playback controls observe position; notes and evidence do not.
 @MainActor
 @Observable
@@ -34,8 +16,10 @@ final class ReflectionPlaybackModel {
     private(set) var positionMilliseconds: Int64 = 0
     private(set) var mediaURL: URL?
     private(set) var isSeeking = false
+    private(set) var isPlaying = false
     private(set) var seekRevision = 0
     @ObservationIgnored private var observation: PlaybackTimeObservation?
+    @ObservationIgnored private var rateObservation: NSKeyValueObservation?
     @ObservationIgnored private var generation = 0
 
     func configure(url: URL?) {
@@ -44,15 +28,69 @@ final class ReflectionPlaybackModel {
         guard let url else { return }
         mediaURL = url
         let nextPlayer = AVPlayer(url: url)
+        // Classroom video never leaves the device over AirPlay by a tap on the wrong screen.
+        nextPlayer.allowsExternalPlayback = false
         player = nextPlayer
         let currentGeneration = generation
         observation = PlaybackTimeObservation(player: nextPlayer) { [weak self] time in
             // AVPlayer invokes this observer on the serial main queue.
             MainActor.assumeIsolated {
-                guard let self, self.generation == currentGeneration else { return }
+                // While a seek runs the clock still reports the old place.
+                guard let self, self.generation == currentGeneration, !self.isSeeking else { return }
                 self.updatePosition(seconds: time.seconds)
             }
         }
+        // The system controls of the player start and stop playback as well.
+        rateObservation = nextPlayer.observe(\.rate, options: [.new]) { [weak self] _, change in
+            let isPlaying = (change.newValue ?? 0) != 0
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == currentGeneration, self.isPlaying != isPlaying else { return }
+                self.isPlaying = isPlaying
+                if isPlaying { Self.useAudibleSession() }
+            }
+        }
+    }
+
+    /// Starts or pauses; at the end of the video it starts over.
+    func togglePlayback(durationMilliseconds: Int64?) {
+        guard let player else { return }
+        guard player.rate == 0 else { return player.pause() }
+        if let durationMilliseconds, positionMilliseconds >= durationMilliseconds - 250 {
+            seek(to: 0, durationMilliseconds: durationMilliseconds)
+        }
+        Self.useAudibleSession()
+        player.play()
+    }
+
+    func skip(by milliseconds: Int64, durationMilliseconds: Int64?) {
+        seek(to: positionMilliseconds + milliseconds, durationMilliseconds: durationMilliseconds)
+    }
+
+    /// Returns to a remembered place. The player may drop a seek while the file is still loading, so
+    /// the place is set again once the file is ready, unless the person has moved on by then.
+    func restore(to milliseconds: Int64, durationMilliseconds: Int64?) async {
+        guard milliseconds > 0, player != nil else { return }
+        seek(to: milliseconds, durationMilliseconds: durationMilliseconds)
+        let revision = seekRevision
+        let playerGeneration = generation
+        for _ in 0..<200 where player?.currentItem?.status == .unknown {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, generation == playerGeneration, seekRevision == revision else { return }
+        }
+        guard let player, player.currentItem?.status == .readyToPlay,
+              generation == playerGeneration, seekRevision == revision,
+              abs(player.currentTime().seconds * 1_000 - Double(milliseconds)) > 500 else { return }
+        seek(to: milliseconds, durationMilliseconds: durationMilliseconds)
+    }
+
+    /// Without this category the silent switch mutes the lesson. The session stays active afterwards:
+    /// deactivating it while the next area starts the microphone would end that input.
+    private static func useAudibleSession() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+        #endif
     }
 
     func seek(to milliseconds: Int64, durationMilliseconds: Int64?) {
@@ -63,7 +101,10 @@ final class ReflectionPlaybackModel {
         let revision = seekRevision
         let playerGeneration = generation
         isSeeking = true
-        player.seek(to: CMTime(seconds: Double(bounded) / 1_000, preferredTimescale: 600)) { [weak self] _ in
+        // Exact, because a note refers to this moment and not to the nearest key frame.
+        player.seek(
+            to: CMTime(seconds: Double(bounded) / 1_000, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == playerGeneration, self.seekRevision == revision else { return }
                 self.isSeeking = false
@@ -92,7 +133,9 @@ final class ReflectionPlaybackModel {
         generation &+= 1
         seekRevision &+= 1
         isSeeking = false
+        isPlaying = false
         observation = nil
+        rateObservation = nil
         player?.pause()
         player = nil
         mediaURL = nil
@@ -125,8 +168,7 @@ private final class PlaybackTimeObservation: @unchecked Sendable {
 }
 
 func reflectionTimecode(_ milliseconds: Int64) -> String {
-    let seconds = max(0, milliseconds / 1_000)
-    return String(format: "%02lld:%02lld", seconds / 60, seconds % 60)
+    MediaTimecode.text(milliseconds)
 }
 
 enum ReflectionAnnotationTimecode {
@@ -155,7 +197,7 @@ enum ReflectionAnnotationTimecode {
     }
 }
 
-/// Admission rules for every path that writes a human annotation (editor and quick links):
+/// Admission rules for every note, new or changed:
 /// current local-reflection authority, known media duration, author, note, and a bounded interval.
 enum ReflectionAnnotationAdmission {
     enum Rejection: Error, Equatable {
@@ -170,19 +212,19 @@ enum ReflectionAnnotationAdmission {
         var messageDE: String {
             switch self {
             case .localReflectionNotAuthorized:
-                "Für diese Notiz fehlt eine aktuelle Freigabe für lokale Reflexion."
+                "Für diese Notiz fehlt die Freigabe „Lokale Reflexion“."
             case .durationPending:
                 "Die Videodauer wird noch geprüft. Bitte warten Sie, bevor Sie einen Zeitbereich sichern."
             case .missingAuthor:
-                "Bitte ein Autor-Pseudonym eingeben."
+                "Bitte ein Pseudonym eingeben."
             case .missingNote:
-                "Bitte eine menschlich verfasste Beobachtungsnotiz eingeben."
+                "Bitte eine Beobachtung eingeben."
             case .invalidInterval(_, let outOfRange):
-                outOfRange ? "Zeitbereich ist zu groß." : "Zeitangaben bitte als MM:SS eingeben."
+                outOfRange ? "Diese Zeit ist zu groß." : "Zeiten bitte als Minuten und Sekunden eingeben, zum Beispiel 16:20."
             case .startAfterEnd:
-                "Der Beginn des Zeitbereichs darf nicht nach dem Ende liegen."
+                "„Von“ liegt nach „Bis“."
             case .outsideKnownDuration:
-                "Der Zeitbereich liegt außerhalb der bekannten Videodauer."
+                "Diese Zeit liegt nach dem Ende des Videos."
             }
         }
 
@@ -231,65 +273,5 @@ enum ReflectionAnnotationAdmission {
         values.note = note
         values.authorPseudonym = author
         return .success(values)
-    }
-}
-
-struct ReflectionTimecode: View {
-    let playback: ReflectionPlaybackModel
-
-    var body: some View {
-        Text(reflectionTimecode(playback.positionMilliseconds))
-    }
-}
-
-struct ReflectionPlaybackControls: View {
-    let playback: ReflectionPlaybackModel
-    let durationMilliseconds: Int64?
-    @Binding var rangeStartMilliseconds: Int64?
-
-    var body: some View {
-        let duration = max(1, durationMilliseconds ?? 0)
-        VStack(alignment: .leading, spacing: Space.s) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                ReflectionTimecode(playback: playback)
-                    .font(Typeface.timecodeInline)
-                    .foregroundStyle(Ink.primary)
-                    .monospacedDigit()
-                Text("/")
-                    .font(Typeface.timecodeInline)
-                    .foregroundStyle(Ink.tertiary)
-                    .accessibilityHidden(true)
-                Text(reflectionTimecode(duration))
-                    .font(Typeface.timecodeInline)
-                    .foregroundStyle(Ink.tertiary)
-                    .monospacedDigit()
-                Spacer(minLength: 0)
-            }
-            Slider(
-                value: Binding(
-                    get: { Double(min(playback.positionMilliseconds, duration)) },
-                    set: { playback.seek(to: Int64($0.rounded()), durationMilliseconds: durationMilliseconds) }
-                ),
-                in: 0...Double(duration)
-            )
-            .tint(Ink.human)
-            .accessibilityLabel("Wiedergabeposition")
-            .accessibilityValue(reflectionTimecode(playback.positionMilliseconds))
-
-            HStack(spacing: Space.l) {
-                Button("Zum Anfang") { playback.seek(to: 0, durationMilliseconds: durationMilliseconds) }
-                    .buttonStyle(InkButtonStyle(kind: .quiet))
-                Spacer(minLength: Space.s)
-                Button(rangeStartMilliseconds == nil ? "Bereich beginnen" : "Bereich verwerfen") {
-                    rangeStartMilliseconds = rangeStartMilliseconds == nil ? playback.positionMilliseconds : nil
-                }
-                .buttonStyle(InkButtonStyle(kind: .secondary))
-            }
-            if let rangeStartMilliseconds {
-                Text("Bereich: \(reflectionTimecode(rangeStartMilliseconds)) bis aktuelle Position")
-                    .font(Typeface.caption)
-                    .foregroundStyle(Ink.tertiary)
-            }
-        }
     }
 }

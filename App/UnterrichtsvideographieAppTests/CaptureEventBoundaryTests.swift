@@ -69,7 +69,7 @@ final class CaptureEventBoundaryTests: XCTestCase {
         store.runtimeStatus.availableCapacityBytes = 800
 
         store.handleRuntimeEvent(.recordingCapacityUpdated(stale, 100))
-        store.handleTransactionEvent(.recordingStopRequested(stale, "stale stop"))
+        store.handleTransactionEvent(.recordingStopRequested(stale, .storageLow))
 
         XCTAssertEqual(store.runtimeStatus.availableCapacityBytes, 800)
         XCTAssertTrue(store.isRecording)
@@ -77,12 +77,12 @@ final class CaptureEventBoundaryTests: XCTestCase {
         XCTAssertNil(store.recordStatusMessage)
 
         store.handleRuntimeEvent(.recordingCapacityUpdated(active, 200))
-        store.handleTransactionEvent(.recordingStopRequested(active, "active stop"))
+        store.handleTransactionEvent(.recordingStopRequested(active, .storageLow))
 
         XCTAssertEqual(store.runtimeStatus.availableCapacityBytes, 200)
         XCTAssertFalse(store.isRecording)
         XCTAssertTrue(store.isFinalizingRecording)
-        XCTAssertEqual(store.recordStatusMessage, "active stop")
+        XCTAssertEqual(store.recordStatusMessage, TakeOutcomeText.finalizing(.storageLow))
     }
 
     func testDuplicateStopRequestsEmitOneTransactionStopEventWithoutStartingCapture() {
@@ -103,15 +103,15 @@ final class CaptureEventBoundaryTests: XCTestCase {
         let stopEvent = expectation(description: "one typed stop request")
         stopEvent.assertForOverFulfill = true
         let sessionQueueDrained = expectation(description: "stop requests drained")
-        var receivedStops: [(RecordingTransaction, String)] = []
+        var receivedStops: [(RecordingTransaction, TakeEndReason)] = []
         controller.transactionEventSink = { event in
             guard case let .recordingStopRequested(receivedTransaction, reason) = event else { return }
             receivedStops.append((receivedTransaction, reason))
             stopEvent.fulfill()
         }
 
-        controller.requestStop(transaction: transaction, reason: "operator request")
-        controller.requestStop(transaction: transaction, reason: "duplicate request")
+        controller.requestStop(transaction: transaction, reason: .operatorStop)
+        controller.requestStop(transaction: transaction, reason: .background)
         controller.sessionQueue.async {
             sessionQueueDrained.fulfill()
         }
@@ -119,7 +119,7 @@ final class CaptureEventBoundaryTests: XCTestCase {
         wait(for: [stopEvent, sessionQueueDrained], timeout: 1)
         XCTAssertEqual(receivedStops.count, 1)
         XCTAssertEqual(receivedStops.first?.0, transaction)
-        XCTAssertEqual(receivedStops.first?.1, "operator request")
+        XCTAssertEqual(receivedStops.first?.1, .operatorStop)
         XCTAssertTrue(controller.recording?.stopRequested == true)
         XCTAssertFalse(controller.recording?.didStart == true)
         XCTAssertFalse(controller.recording?.finalizing == true)
@@ -172,6 +172,21 @@ final class CaptureEventBoundaryTests: XCTestCase {
         store.isStartingRecording = true
         let controller = store.capture
         let finishedURL = temporaryDirectory.appendingPathComponent("finished.mp4")
+        // Keeps the take open: its attachment waits, so only the three events change the state.
+        store.system.protectedDataIsAvailable = { false }
+        let deliver = controller.transactionEventSink
+        var order: [String] = []
+        controller.transactionEventSink = { event in
+            deliver?(event)
+            DispatchQueue.main.async {
+                switch event {
+                case .recordingBegan: order.append("began \(store.isRecording)")
+                case .recordingFinalizing: order.append("finalizing \(store.isRecording)")
+                case .recordingFinished: order.append("finished")
+                default: order.append("other")
+                }
+            }
+        }
 
         let reduced = expectation(description: "transaction events reach the main-actor reducer")
         controller.emitTransaction(.recordingBegan(transaction))
@@ -183,7 +198,9 @@ final class CaptureEventBoundaryTests: XCTestCase {
         XCTAssertFalse(store.isStartingRecording)
         XCTAssertFalse(store.isRecording)
         XCTAssertTrue(store.isFinalizingRecording)
-        XCTAssertEqual(store.recordStatusMessage, "Aufnahme wird finalisiert…")
+        // The state right after each event proves its place; `finished` disarms the watchdog.
+        XCTAssertEqual(order, ["began true", "finalizing false", "finished"])
+        XCTAssertFalse(store.recordingWatchdogs.expire(.finalization, for: transaction))
     }
 
     @MainActor
@@ -355,7 +372,7 @@ final class CaptureEventBoundaryTests: XCTestCase {
         XCTAssertNil(store.activeRecordingTransaction)
         XCTAssertFalse(store.isFinalizingRecording)
         XCTAssertFalse(store.isRecording)
-        XCTAssertEqual(store.recordStatusMessage, LiveStore.keptRecordingStatus)
+        XCTAssertEqual(store.recordStatusMessage, TakeOutcomeText.kept(nil))
         XCTAssertEqual(rollbackEvents, 0)
     }
 
@@ -366,20 +383,21 @@ final class CaptureEventBoundaryTests: XCTestCase {
         let deferred = transaction(generation: 8)
         let url = temporaryDirectory.appendingPathComponent("recording.mov")
         store.deferredArtifactTransactions[deferred] = ()
-        store.recordStatusMessage = "Finalisierung nicht bestätigt. Lokale Aufnahme wird beim nächsten App-Start geprüft."
+        store.recordStatusMessage = TakeOutcomeText.unconfirmed
 
         store.resolveDeferredFinishedRecording(deferred, url: url, outcome: .attached)
 
         XCTAssertNil(store.deferredArtifactTransactions[deferred])
-        XCTAssertEqual(store.recordStatusMessage, "Aufnahme gespeichert")
+        XCTAssertEqual(store.recordStatusMessage, "Aufnahme gespeichert.")
+        XCTAssertEqual(store.lastTakeOutcome, TakeOutcome(kind: .saved, messageDE: "Aufnahme gespeichert."))
 
         // A newer take owns the status line; the late success must not overwrite it.
         let older = transaction(generation: 9)
         store.deferredArtifactTransactions[older] = ()
         store.activeRecordingTransaction = transaction(generation: 10)
-        store.recordStatusMessage = "Kontinuierliche Aufnahme läuft"
+        store.recordStatusMessage = "Aufnahme läuft."
         store.resolveDeferredFinishedRecording(older, url: url, outcome: .attached)
-        XCTAssertEqual(store.recordStatusMessage, "Kontinuierliche Aufnahme läuft")
+        XCTAssertEqual(store.recordStatusMessage, "Aufnahme läuft.")
     }
 
     @MainActor
@@ -416,6 +434,8 @@ final class CaptureEventBoundaryTests: XCTestCase {
             var values = AudioLevelSample.Values()
             values.peakLevel = 0.25
             values.averageLevel = 0.2
+            values.channelCount = 1
+            values.sampleRate = 48_000
             return values
         }())
     }
@@ -435,7 +455,6 @@ final class CaptureEventBoundaryTests: XCTestCase {
             stagedURL: temporaryDirectory.appendingPathComponent("recording.staging.mp4"),
             allowDespiteWarnings: false,
             readiness: readiness,
-            plannedDurationMinutes: 45,
             sessionID: store.appStore.session.id,
             transactionID: UUID(),
             artifacts: store.appStore.recordingArtifacts
@@ -476,6 +495,39 @@ final class SpokenAudioCheckInactivityTests: XCTestCase {
         model.cancelForInactivity()
         model.resumeAfterInactivity()
         XCTAssertEqual(resumeCount, 0)
+    }
+
+    /// The camera records through the same audio session; a system overlay must not cut its sound.
+    func testOnlyACheckThatUsesTheAudioSessionSwitchesItOff() {
+        let model = SpokenAudioCheckModel()
+        var changes: [Bool] = []
+        model.setAudioSessionActive = { changes.append($0) }
+
+        model.cancelForInactivity()
+        model.cancel(resumeCapture: false)
+        XCTAssertEqual(changes, [])
+
+        model.usesAudioSession = true
+        model.phase = .recording
+        model.cancelForInactivity()
+        model.cancelForInactivity()
+        XCTAssertEqual(changes, [false])
+    }
+
+    func testStartupRemovesAVoiceRecordingLeftByACutOffCheck() async throws {
+        let folder = FileManager.default.temporaryDirectory
+        let left = folder.appendingPathComponent("Videographr-SpokenCheck-\(UUID().uuidString).m4a")
+        let other = folder.appendingPathComponent("Andere-\(UUID().uuidString).m4a")
+        try Data([1]).write(to: left)
+        try Data([1]).write(to: other)
+        addTeardownBlock { try? FileManager.default.removeItem(at: other) }
+        let root = folder.appendingPathComponent("SpokenCheckCleanup-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        await AppStore(store: SessionStore(rootDirectory: root), bootstrapMode: .deferred).bootstrap()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
     }
 
     func testAnExplicitCancelDropsADeferredResume() {
@@ -587,22 +639,141 @@ final class InterruptedTakeRecoveryAppTests: XCTestCase {
         XCTAssertEqual(refusedSession.takeManifests.first?.effectiveLifecycleState, .failed)
     }
 
+    /// Consent covered the take, but its end date passed before the take was saved: the operator decides.
+    func testATakeWhoseConsentExpiredAfterItsEndIsKeptUntilTheOperatorDecides() async throws {
+        let (appStore, store) = try await emptyStore()
+        let take = try Self.recordingTake(in: store, consentStillGranted: true, began: -100, consentEnds: -50)
+        try FileManager.default.removeItem(at: take.canonicalURL)
+        try await Self.writeUncompressedMovie(to: take.canonicalURL)
+        appStore.select(take.transaction.sessionID)
+        try await eventually { appStore.session.id == take.transaction.sessionID }
+        appStore.recordingTransactionsOfThisLaunch.insert(take.transaction.transactionID)
+
+        let outcome = await appStore.attachRecording(
+            for: take.transaction, finalizedURL: take.canonicalURL, runtimeStatus: CaptureRuntimeStatus(audioRoute: "Test")
+        )
+        XCTAssertEqual(outcome, .kept)
+        XCTAssertEqual(appStore.unresolvedTakeIDs, [take.transaction.transactionID])
+        XCTAssertEqual(appStore.session.takeManifests.first?.effectiveLifecycleState, .completionUnknown)
+
+        let message = await appStore.recoverInterruptedTake(take.transaction.transactionID)
+        XCTAssertEqual(message, "Unterbrochene Aufnahme geprüft und übernommen.")
+        XCTAssertEqual(appStore.session.takeManifests.first?.effectiveLifecycleState, .finalized)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: take.canonicalURL.path))
+    }
+
+    func testWithdrawingConsentDeletesAnInterruptedTakeAndNothingElse() async throws {
+        let (appStore, store) = try await emptyStore()
+        let take = try Self.recordingTake(in: store, consentStillGranted: true)
+        let other = try Self.recordingTake(in: store, consentStillGranted: true)
+        await appStore.bootstrap()
+        appStore.select(take.transaction.sessionID)
+        try await eventually { appStore.unresolvedTakeIDs == [take.transaction.transactionID] }
+
+        appStore.withdrawConsent()
+        try await eventually { appStore.session.takeManifests.first?.effectiveLifecycleState == .failed && appStore.unresolvedTakeIDs.isEmpty }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: take.canonicalURL.path))
+        XCTAssertNil(try store.interruptedTakeURL(sessionID: take.transaction.sessionID, transactionID: take.transaction.transactionID))
+        XCTAssertEqual(try store.load(id: take.transaction.sessionID)?.takeManifests.first?.effectiveLifecycleState, .failed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.canonicalURL.path))
+    }
+
+    /// The app ended between storing a withdrawal and deleting its take.
+    func testAWithdrawnTakeIsDeletedWhenItsSessionOpensAndAReplacedConsentKeepsIt() async throws {
+        for withdrawn in [true, false] {
+            let (_, store) = try await emptyStore()
+            let take = try Self.recordingTake(in: store, consentStillGranted: true, began: -100)
+            var session = try XCTUnwrap(store.load(id: take.transaction.sessionID))
+            if withdrawn {
+                session.withdrawConsentGrants(at: Date())
+            } else {
+                session.replaceConsentGrants(with: ConsentGrantDraft(
+                    scopes: [.collection, .localReflection], documentIdentifier: "new", documentVersion: "2",
+                    participantGroupPseudonym: "test-group", expiresAt: nil
+                ), at: Date())
+            }
+            try store.save(session)
+            let appStore = AppStore(store: store, bootstrapMode: .deferred)
+            await appStore.bootstrap()
+            appStore.select(session.id)
+            try await eventually { appStore.session.id == session.id }
+            let expected: CaptureTakeLifecycleState = withdrawn ? .failed : .completionUnknown
+            try await eventually { appStore.session.takeManifests.first?.effectiveLifecycleState == expected }
+            XCTAssertEqual(FileManager.default.fileExists(atPath: take.canonicalURL.path), !withdrawn)
+        }
+    }
+
+    private func eventually(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<1_000 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Condition was not met in time", line: line)
+    }
+
+    /// Two seconds of QuickTime under an MP4 name, like a recording of the app. Without a codec it can
+    /// also be written where no video encoder is available.
+    private static func writeUncompressedMovie(to url: URL) async throws {
+        var pixels: CVPixelBuffer?, format: CMVideoFormatDescription?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, attributes, &pixels)
+        let image = try XCTUnwrap(pixels)
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
+        let description = try XCTUnwrap(format)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: description)
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<10 {
+            while !input.isReadyForMoreMediaData, writer.status == .writing { try await Task.sleep(for: .milliseconds(1)) }
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: 5), presentationTimeStamp: CMTime(value: Int64(frame), timescale: 5),
+                decodeTimeStamp: .invalid
+            )
+            var sample: CMSampleBuffer?
+            CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: nil, imageBuffer: image, formatDescription: description, sampleTiming: &timing, sampleBufferOut: &sample
+            )
+            XCTAssertTrue(input.append(try XCTUnwrap(sample)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+    }
+
+    private func emptyStore() async throws -> (AppStore, SessionStore) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("KeptTake-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = SessionStore(rootDirectory: root)
+        let appStore = AppStore(store: store, bootstrapMode: .deferred)
+        await appStore.bootstrap()
+        XCTAssertEqual(appStore.bootstrapState, .ready)
+        return (appStore, store)
+    }
+
     /// Saves a recording take with a frozen consent snapshot and writes a non-movie file at its
     /// canonical URL inside the test's store root.
-    private static func recordingTake(
+    static func recordingTake(
         in store: SessionStore,
-        consentStillGranted: Bool
+        consentStillGranted: Bool,
+        began: TimeInterval = 0,
+        consentEnds: TimeInterval = 3_600
     ) throws -> (transaction: RecordingTransaction, canonicalURL: URL) {
         var grantValues = ConsentGrant.Values()
         grantValues.scopes = [.collection, .localReflection]
         grantValues.documentIdentifier = "local-test"
         grantValues.documentVersion = "1"
         grantValues.participantGroupPseudonym = "test-group"
-        grantValues.expiresAt = Date().addingTimeInterval(3_600)
+        let beganAt = Date().addingTimeInterval(began)
+        grantValues.grantedAt = beganAt.addingTimeInterval(-1)
+        grantValues.expiresAt = Date().addingTimeInterval(consentEnds)
         var sessionValues = CaptureSession.Values()
         sessionValues.consentGrants = [ConsentGrant(grantValues)]
         var session = CaptureSession(sessionValues)
-        let authorization = try XCTUnwrap(session.captureAuthorizationSnapshot(at: Date()))
+        let authorization = try XCTUnwrap(session.captureAuthorizationSnapshot(at: beganAt))
         let transactionID = UUID()
         var assetValues = SessionMediaAsset.Values()
         assetValues.role = .ownRecorded
@@ -620,9 +791,9 @@ final class InterruptedTakeRecoveryAppTests: XCTestCase {
             decision: CaptureDecision(),
             manifest: CaptureTakeManifest(manifestValues),
             provenance: BuildProvenanceFactory.capture(for: .evidenceSafe),
-            preparedAt: Date()
+            preparedAt: beganAt
         ), in: &session))
-        XCTAssertTrue(RecordingStateMachine.began(transactionID: transactionID, in: &session, at: Date()))
+        XCTAssertTrue(RecordingStateMachine.began(transactionID: transactionID, in: &session, at: beganAt))
         if !consentStillGranted { session.consentGrants = [] }
         try store.save(session)
         let canonicalURL = try store.prepareRecordingURL(for: session)

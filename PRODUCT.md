@@ -14,7 +14,7 @@ The app provides one local workflow:
 2. Record versioned consent grants and retention information.
 3. Review direct capture conditions.
 4. Record one continuous local take.
-5. Add human-authored, time-linked reflection notes.
+5. Add human-authored reflection notes to moments or ranges on the video timeline.
 6. Export authorized session metadata as a study package.
 
 The study package contains metadata, observations, annotations, digests, and
@@ -31,6 +31,11 @@ Experimental research mode stores separately labeled hypotheses only when the
 session includes protocol metadata, an oversight reference, an expiry, and an
 acknowledgement. Experimental output does not control recording or export.
 
+The same mode can show one paused frame of a video from slightly different
+angles if a developer has bundled a depth model. This needs consent for collection,
+local reflection and research processing. The result stays in memory, is labeled as an
+estimate from one image, and never enters notes or exports.
+
 ## Out of scope
 
 - Video editing
@@ -43,7 +48,10 @@ acknowledgement. Experimental output does not control recording or export.
 
 ## Interface requirements
 
-- German user-facing text
+- German user-facing text with one term per concept in app, demo and documentation
+- Color that names the origin of information: a person, a measurement, or an
+  unvalidated hypothesis; red is reserved for a running recording
+- An always dark capture screen with the record button and the running time in view
 - Visible operating-mode and consent state
 - Explicit missing and unavailable states
 - Status communicated by text or symbols, not color alone

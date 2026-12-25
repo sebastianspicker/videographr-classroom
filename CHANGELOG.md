@@ -11,13 +11,67 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 ## [Unreleased]
 
 - No release candidate is designated.
+- New design for app, web demo and documents: one timeline idea, system type, colors
+  that name the origin of information, a new logo and icon. The steps are called
+  Sitzung, Aufnahme and Reflexion; Referenz and Info are secondary. "Evidence-safe" is
+  shown as "Standardmodus"; the stored value is unchanged.
+- Session files have format version 3 and packages version 4. Start and end of a take are
+  the times of the recording instead of preparation and saving, short coding segments leave
+  no gap, session files no longer repeat the coding snapshots of the journal, and a package
+  of the standard mode names no research protocol. Older sessions open as before; files of
+  a newer version are refused instead of losing content.
+- "Gültig bis" lasts until the end of the chosen day, not until the time the form was opened.
+- A low battery no longer asks for a justification while the device is charging.
+- Damaged sessions and videos without a session appear in the session list and can be
+  deleted there.
+- Notes appear on a timeline under the video. They can be read, opened, corrected and
+  deleted with undo, and their range follows playback. Every question keeps the range of
+  its own draft.
+- The sharing page lists every typed text a package contains before it is built, and
+  consent is checked again when it is ready.
+- Leaving Aufnahme no longer ends a take: other areas are locked while it runs, and
+  stopping asks once. The screen names every reason that blocks a start, shows planned
+  against elapsed time, and keeps the outcome of a take visible.
+- A take only starts when the free space suffices for the planned duration. Sitzung and
+  Aufnahme say so before the attempt; until now it failed afterwards.
+- Consent can be withdrawn in the app. Consent and mode are fixed while a take is open;
+  documenting consent again could delete a video that was being saved. A withdrawal also
+  deletes a take that is still being saved or was interrupted.
+- A take whose consent expired only after it ended is no longer deleted. It is kept until
+  the operator takes it over or discards it.
+- A take that ends while the device is locked is checked after the unlock. The cause of
+  an unrequested end is shown and stored.
+- Recorded image, analysis and preview share one gravity-based rotation that is frozen
+  during a take. Landscape takes were upside down before.
+- A system overlay during a take no longer switches off its sound, and an interrupted
+  camera is released when Aufnahme is left.
+- Measurements state only what they measure: bright and dark areas instead of ceiling and
+  floor, corrected directions for tilt and pan, held audio warnings, unavailable instead
+  of assumed values. New provenance suffixes `capture-observability-v2` and
+  `frame-windows-v3` mark the change; older values are not comparable.
+- Bright areas beside dark ones warn but do not block a take, hints no longer flicker or
+  contradict each other, and steep views down are allowed up to 40 degrees.
+- Experimental layout rules recognize circles and lessons at the board with six or more
+  people (`experimental-coding-rules-v2`). The report covers the whole take, not its last
+  seconds, and uses the situation and focus of the recording.
+- A damaged line in a measurement journal no longer locks its session. It is skipped and
+  named, and blocks only the export.
+- Imports are copied and hashed in parts instead of in memory, show progress and can be
+  cancelled.
+- Exports of experimental sessions work again. Coding segments have stable identifiers and
+  end with the take.
+- The operator pseudonym starts empty and is required for an override. It is no longer
+  taken from the participant group.
+- Optional experimental perspective view of one paused frame, only with a bundled model.
+- Added a privacy manifest and clearer camera and microphone texts.
 - A running take continues while the app is only briefly inactive (Control
   Center, Notification Center, system alerts, Siri). Backgrounding and capture
   interruptions still end it.
 - A take whose file was written is no longer deleted when protecting, checking,
   or linking it fails. It is kept as an interrupted take for "Prüfen und
   übernehmen" or "Verwerfen" in Reflect. Media is removed only when the frozen
-  consent is refused at finalization or the session was deleted meanwhile.
+  consent is refused at finalization, consent is withdrawn, or the session was deleted
+  meanwhile.
 - Long takes no longer end with a false "Finalisierung nicht bestätigt"
   message; the metadata watchdog scales with the file size.
 - Device tilt and horizon are measured from gravity relative to the mount

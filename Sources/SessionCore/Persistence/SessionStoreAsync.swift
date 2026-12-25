@@ -5,17 +5,22 @@ public struct SessionPersistenceBootstrap: Sendable {
     public let persistenceReconciliation: PersistenceArtifactReconciliationReport
     public let listing: SessionStoreListing
     public let activeSession: CaptureSession?
+    /// Nil without an active session, or when its journals could not be read at all and
+    /// `activeSession` holds metadata only.
+    public let activeSessionJournalStatus: SessionJournalStatus?
 
     public init(
         recordingReconciliation: RecordingArtifactReconciliationReport,
         persistenceReconciliation: PersistenceArtifactReconciliationReport,
         listing: SessionStoreListing,
-        activeSession: CaptureSession?
+        activeSession: CaptureSession?,
+        activeSessionJournalStatus: SessionJournalStatus? = nil
     ) {
         self.recordingReconciliation = recordingReconciliation
         self.persistenceReconciliation = persistenceReconciliation
         self.listing = listing
         self.activeSession = activeSession
+        self.activeSessionJournalStatus = activeSessionJournalStatus
     }
 }
 
@@ -27,31 +32,49 @@ public actor SessionStoreAsync {
 
     public init(store: SessionStore) { self.store = store }
     public func bootstrapPersistence() throws -> SessionPersistenceBootstrap {
+        try store.withStartupDecodeCache { try reconcileAndList() }
+    }
+
+    private func reconcileAndList() throws -> SessionPersistenceBootstrap {
         // Import cleanup first: its marker shares the staging prefix and would raise false recording warnings.
         let persistenceReconciliation = try store.reconcilePersistenceArtifacts()
-        let recordingReconciliation = try store.reconcileRecordingArtifacts()
-        try reconcileInterruptedSessionMetadata()
+        var recordingReconciliation = try store.reconcileRecordingArtifacts(
+            interruptedImportSessionIDs: persistenceReconciliation.interruptedImportSessionIDs
+        )
+        recordingReconciliation.diagnostics += try reconcileInterruptedSessionMetadata(
+            unsettledSessionIDs: recordingReconciliation.unsettledSessionIDs
+        )
         let listing = try store.listSessionsWithDiagnostics()
-        // A damaged journal must not block the app; the session still opens from its metadata.
-        let activeSession = try listing.sessions.first.flatMap {
-            try (try? store.load(id: $0.id)) ?? store.loadMetadataOnly(id: $0.id)
-        }
+        // An unreadable journal file must not block the app; the session still opens from its metadata.
+        let newest = listing.sessions.first
+        let loaded = newest.flatMap { try? store.loadWithJournalStatus(id: $0.id) }
         return SessionPersistenceBootstrap(
             recordingReconciliation: recordingReconciliation,
             persistenceReconciliation: persistenceReconciliation,
             listing: listing,
-            activeSession: activeSession
+            activeSession: loaded?.session ?? newest,
+            activeSessionJournalStatus: loaded?.journalStatus
         )
     }
-    public func save(_ session: CaptureSession) throws { try store.save(session) }
+    func save(_ session: CaptureSession) throws { try store.save(session) }
     public func load(id: UUID) throws -> CaptureSession? { try store.load(id: id) }
+    public func loadWithJournalStatus(id: UUID) throws -> LoadedCaptureSession? {
+        try store.loadWithJournalStatus(id: id)
+    }
+    /// Session file without journal histories; enough to check whether a session exists or to read its
+    /// takes and grants, and independent of damaged journals.
+    public func loadMetadataOnly(id: UUID) throws -> CaptureSession? { try store.loadMetadataOnly(id: id) }
     public func listSessionSummariesWithDiagnostics() throws -> SessionStoreListing {
         try store.listSessionsWithDiagnostics()
     }
-    public func deleteSessionAndMedia(id: UUID) throws {
-        try store.deleteSessionAndMedia(id: id)
+    /// Returns how many media files could not be removed yet and are retried at the next launch.
+    @discardableResult
+    public func deleteSessionAndMedia(id: UUID) throws -> Int {
+        let remainingMediaFiles = try store.deleteSessionAndMedia(id: id)
         deletedSessionIDs.insert(id)
+        return remainingMediaFiles
     }
+    public func deleteUnreadableItem(_ item: UnreadableStoreItem) throws { try store.deleteUnreadableItem(item) }
     public func prepareRecordingURL(for session: CaptureSession) throws -> URL {
         try store.prepareRecordingURL(for: session)
     }
@@ -85,7 +108,7 @@ public actor SessionStoreAsync {
     public func commitImportedMedia(_ asset: SessionMediaAsset, toSession sessionID: UUID) throws {
         try store.commitImportedMedia(asset, toSession: sessionID)
     }
-    public func reconcilePersistenceArtifacts() throws -> PersistenceArtifactReconciliationReport {
+    func reconcilePersistenceArtifacts() throws -> PersistenceArtifactReconciliationReport {
         try store.reconcilePersistenceArtifacts()
     }
     public func discardUncommittedImportedMedia(_ asset: SessionMediaAsset, from sessionID: UUID) throws {
@@ -102,7 +125,7 @@ public actor SessionStoreAsync {
     ) throws -> Bool {
         try store.appendCaptureObservationIfAuthorized(observation, toSession: id, at: date)
     }
-    public func loadCaptureObservations(forSession id: UUID) throws -> [CaptureObservation] {
+    func loadCaptureObservations(forSession id: UUID) throws -> [CaptureObservation] {
         try store.loadCaptureObservations(forSession: id)
     }
 
@@ -116,7 +139,7 @@ public actor SessionStoreAsync {
         let loaded = includeJournals ? try store.load(id: id) : try store.loadMetadataOnly(id: id)
         guard var session = loaded else {
             throw CocoaError(.fileNoSuchFile, userInfo: [
-                NSLocalizedDescriptionKey: "Session \(id.uuidString) wurde nicht gefunden."
+                NSLocalizedDescriptionKey: "Die Sitzung wurde nicht gefunden."
             ])
         }
         try mutation(&session)
@@ -133,7 +156,7 @@ public actor SessionStoreAsync {
         guard var current = try store.loadMetadataOnly(id: draft.id) else {
             guard !deletedSessionIDs.contains(draft.id) else {
                 throw CocoaError(.fileNoSuchFile, userInfo: [
-                    NSLocalizedDescriptionKey: "Session \(draft.id.uuidString) wurde gelöscht."
+                    NSLocalizedDescriptionKey: "Die Sitzung wurde gelöscht."
                 ])
             }
             try store.save(draft)
@@ -144,19 +167,25 @@ public actor SessionStoreAsync {
         return try store.loadMetadataOnly(id: draft.id) ?? current
     }
 
-    private func reconcileInterruptedSessionMetadata() throws {
+    /// Closes takes without media and exports without an outcome. Media of a failed take is removed at
+    /// the next launch, so a take is closed only if its media is known to be missing.
+    private func reconcileInterruptedSessionMetadata(
+        unsettledSessionIDs: Set<UUID>
+    ) throws -> [RecordingArtifactDiagnostic] {
+        var diagnostics: [RecordingArtifactDiagnostic] = []
         for var candidate in try store.listSessionsWithDiagnostics().sessions {
             let closedAt = Date()
-            let canonicalAssetIDs = Set(candidate.mediaAssets.compactMap { asset -> UUID? in
-                guard let url = try? store.validatedMediaURL(for: asset, sessionID: candidate.id),
-                      FileManager.default.fileExists(atPath: url.path)
-                else { return nil }
-                return asset.id
-            })
-            let preservedTakeIDs = Set(candidate.takeManifests.compactMap { manifest -> UUID? in
-                (try? store.interruptedTakeURL(sessionID: candidate.id, transactionID: manifest.id)) != nil
-                    ? manifest.id : nil
-            })
+            let canonicalAssetIDs: Set<UUID>
+            var preservedTakeIDs: Set<UUID>
+            do {
+                canonicalAssetIDs = try existingMediaAssetIDs(in: candidate)
+                preservedTakeIDs = try interruptedTakeIDs(in: candidate)
+            } catch {
+                diagnostics.append(.init(fileName: "\(candidate.id.uuidString).json", reason: .artifactAccessFailed))
+                continue
+            }
+            // Media that stayed in quarantine or staging is absent from its canonical place, not gone.
+            if unsettledSessionIDs.contains(candidate.id) { preservedTakeIDs.formUnion(candidate.takeManifests.map(\.id)) }
             var changed = candidate.failAbandonedTakes(
                 canonicalMediaAssetIDs: canonicalAssetIDs,
                 preservedTakeIDs: preservedTakeIDs,
@@ -172,7 +201,32 @@ public actor SessionStoreAsync {
                 changed = true
             }
             // One unsavable session must not block the app; the repair is retried on the next launch.
-            if changed { try? store.save(candidate) }
+            guard changed else { continue }
+            do {
+                try store.save(candidate)
+            } catch {
+                diagnostics.append(.init(fileName: "\(candidate.id.uuidString).json", reason: .sessionMetadataUpdateFailed))
+            }
         }
+        return diagnostics
+    }
+
+    private func existingMediaAssetIDs(in session: CaptureSession) throws -> Set<UUID> {
+        var identifiers: Set<UUID> = []
+        for asset in session.mediaAssets {
+            do {
+                _ = try store.validatedMediaURL(for: asset, sessionID: session.id)
+                identifiers.insert(asset.id)
+            } catch SessionStoreError.mediaFileMissing {
+                continue
+            }
+        }
+        return identifiers
+    }
+
+    private func interruptedTakeIDs(in session: CaptureSession) throws -> Set<UUID> {
+        try Set(session.takeManifests.map(\.id).filter {
+            try store.interruptedTakeURL(sessionID: session.id, transactionID: $0) != nil
+        })
     }
 }

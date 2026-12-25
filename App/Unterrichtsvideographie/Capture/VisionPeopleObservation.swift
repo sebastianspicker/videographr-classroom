@@ -106,7 +106,6 @@ struct PeopleObservation {
             $0.verticalSpread = max(initial.verticalSpread, joints.verticalSpread)
             $0.clusteredness = 0.45 * initial.clusteredness + 0.55 * joints.clusteredness
             $0.estimatedClusterCount = max(initial.estimatedClusterCount, joints.estimatedClusterCount)
-            $0.faceScaleScore = max(initial.faceScaleScore, joints.faceScaleScore)
         }
     }
 }

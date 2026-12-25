@@ -103,13 +103,13 @@ private func organizationLayout(_ layout: ClassroomLayoutPattern) -> Double {
 }
 
 private func organizationScene(_ scene: TeachingSceneType) -> Double {
-    Set([TeachingSceneType.wholeRoomOverview, .boardCentricFrontal, .transitionMoment]).contains(scene) ? 0.85 : 0.4
+    Set([TeachingSceneType.wholeRoomOverview, .boardCentricFrontal]).contains(scene) ? 0.85 : 0.4
 }
 
 private func ipnGoalScene(_ scene: TeachingSceneType) -> Double {
     let values: [TeachingSceneType: Double] = [
         .boardCentricFrontal: 0.88, .studentAtBoard: 0.88, .teacherDemonstration: 0.88,
-        .boardOnly: 0.55, .dialoguePair: 0.45, .transitionMoment: 0.25, .individualSeatwork: 0.3
+        .boardOnly: 0.55, .dialoguePair: 0.45, .individualSeatwork: 0.3
     ]
     return values[scene] ?? 0.28
 }
@@ -118,8 +118,8 @@ private func ipnSupportScene(_ scene: TeachingSceneType) -> Double {
     let values: [TeachingSceneType: Double] = [
         .dialoguePair: 0.8, .multiPersonGroup: 0.8, .circleDiscussion: 0.8,
         .boardCentricFrontal: 0.55, .studentAtBoard: 0.55, .teacherDemonstration: 0.55,
-        .experimentSpread: 0.62, .actorsWithoutBoard: 0.62, .individualSeatwork: 0.62,
-        .wholeRoomOverview: 0.45, .transitionMoment: 0.45
+        .experimentSpread: 0.62, .individualSeatwork: 0.62,
+        .wholeRoomOverview: 0.45
     ]
     return values[scene] ?? 0.22
 }
@@ -128,7 +128,7 @@ private func ipnCognitiveScene(_ scene: TeachingSceneType) -> Double {
     let values: [TeachingSceneType: Double] = [
         .studentAtBoard: 0.82, .boardCentricFrontal: 0.82, .teacherDemonstration: 0.82,
         .experimentSpread: 0.8, .dialoguePair: 0.55, .multiPersonGroup: 0.52,
-        .individualSeatwork: 0.52, .circleDiscussion: 0.48, .transitionMoment: 0.22
+        .individualSeatwork: 0.52, .circleDiscussion: 0.48
     ]
     return values[scene] ?? 0.18
 }
@@ -136,7 +136,7 @@ private func ipnCognitiveScene(_ scene: TeachingSceneType) -> Double {
 private func ipnSocialScene(_ scene: TeachingSceneType) -> Double {
     let values: [TeachingSceneType: Double] = [
         .circleDiscussion: 0.92, .multiPersonGroup: 0.85, .dialoguePair: 0.55,
-        .wholeRoomOverview: 0.5, .transitionMoment: 0.5, .individualSeatwork: 0.35
+        .wholeRoomOverview: 0.5, .individualSeatwork: 0.35
     ]
     return values[scene] ?? 0.28
 }
@@ -152,8 +152,8 @@ private func ipnErrorScene(_ scene: TeachingSceneType) -> Double {
 
 private func ipnExperimentScene(_ scene: TeachingSceneType) -> Double {
     let values: [TeachingSceneType: Double] = [
-        .experimentSpread: 0.92, .multiPersonGroup: 0.48, .actorsWithoutBoard: 0.42,
-        .individualSeatwork: 0.42, .wholeRoomOverview: 0.35, .transitionMoment: 0.35,
+        .experimentSpread: 0.92, .multiPersonGroup: 0.48,
+        .individualSeatwork: 0.42, .wholeRoomOverview: 0.35,
         .boardCentricFrontal: 0.18, .studentAtBoard: 0.18, .teacherDemonstration: 0.18,
         .dialoguePair: 0.22, .circleDiscussion: 0.22
     ]

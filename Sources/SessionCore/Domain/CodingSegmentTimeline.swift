@@ -43,6 +43,12 @@ public struct CodingSegment: Equatable, Codable, Sendable, Identifiable {
     }
 }
 
+private extension CodingSegment {
+    func matches(_ snapshot: ResearchCodingSnapshot) -> Bool {
+        sceneType == snapshot.sceneType && primaryTIMSS == snapshot.primaryTIMSS && layoutPattern == snapshot.layoutPattern
+    }
+}
+
 /// Builds a segment timeline when scene/TIMSS primary changes during a continuous take.
 public struct CodingSegmentTimeline: Equatable, Codable, Sendable {
     /// Bounds long/noisy takes while retaining at least 102 minutes at the one-second minimum.
@@ -80,29 +86,28 @@ public struct CodingSegmentTimeline: Equatable, Codable, Sendable {
         snapshot: ResearchCodingSnapshot,
         at date: Date = Date()
     ) {
-        let key = "\(snapshot.sceneType)|\(snapshot.primaryTIMSS)|\(snapshot.layoutPattern)"
-        if var last = segments.last {
-            let lastKey = "\(last.sceneType)|\(last.primaryTIMSS)|\(last.layoutPattern)"
-            if lastKey == key {
-                last.endedAt = date
-                last.durationSeconds = max(0, date.timeIntervalSince(last.startedAt))
-                last.presetMatchScore = snapshot.presetMatchScore
-                last.overallConfidence = snapshot.overallConfidence
-                last.snapshot = snapshot
-                segments[segments.count - 1] = last
-                return
-            }
-            // Close previous if long enough; otherwise merge into new segment start.
-            last.endedAt = date
-            last.durationSeconds = max(0, date.timeIntervalSince(last.startedAt))
-            segments[segments.count - 1] = last
-            if last.durationSeconds < minSegmentSeconds, segments.count >= 1 {
-                // Drop ultra-short flicker segments (Derry anti-flicker).
+        var start = date
+        if let last = segments.last, !last.matches(snapshot) {
+            close(at: date)
+            if date.timeIntervalSince(last.startedAt) < minSegmentSeconds {
+                // Too short to count (Derry anti-flicker). Its time goes to the segment before it, if that
+                // one now continues, or to the new one, so that no gap remains.
                 segments.removeLast()
+                start = last.startedAt
             }
         }
+        if var last = segments.last, last.matches(snapshot) {
+            last.presetMatchScore = snapshot.presetMatchScore
+            last.overallConfidence = snapshot.overallConfidence
+            last.snapshot = snapshot
+            segments[segments.count - 1] = last
+            close(at: date)
+            return
+        }
         var values = CodingSegment.Values()
-        values.startedAt = date
+        // Every load replays the journal; a random ID would make two loads of one session unequal.
+        values.id = snapshot.id
+        values.startedAt = start
         values.sceneType = snapshot.sceneType
         values.layoutPattern = snapshot.layoutPattern
         values.primaryTIMSS = snapshot.primaryTIMSS
@@ -113,6 +118,13 @@ public struct CodingSegmentTimeline: Equatable, Codable, Sendable {
         segments.append(CodingSegment(values))
         if segments.count > Self.maxSegments {
             segments.removeFirst(segments.count - Self.maxSegments)
+        }
+    }
+
+    /// Leaves out the snapshots the journal holds as well.
+    mutating func removeSnapshots(_ ids: Set<UUID>) {
+        for index in segments.indices where segments[index].snapshot.map({ ids.contains($0.id) }) == true {
+            segments[index].snapshot = nil
         }
     }
 

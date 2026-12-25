@@ -91,26 +91,57 @@ SECRET_SUFFIXES = {
     ".cer",
     ".crt",
     ".jks",
+    ".kdbx",
     ".key",
     ".keystore",
     ".mobileprovision",
     ".p12",
     ".p8",
     ".pem",
+    ".pfx",
+    ".ppk",
+    ".provisionprofile",
 }
-MEDIA_SUFFIXES = {".m4a", ".mov", ".mp4", ".videographrstudy", ".wav"}
+SECRET_FILE_NAMES = {".netrc", "secrets.xcconfig"}
+MEDIA_SUFFIXES = {
+    ".aac",
+    ".caf",
+    ".gif",
+    ".heic",
+    ".heif",
+    ".jpeg",
+    ".jpg",
+    ".m4a",
+    ".m4v",
+    ".mov",
+    ".mp4",
+    ".tiff",
+    ".videographrstudy",
+    ".wav",
+}
+# Screenshots, icons and brand art are public; any other image could show a classroom.
+IMAGE_SUFFIXES = {".png", ".webp"}
+IMAGE_DIRECTORIES = ("docs/demo/shots/", "docs/brand/")
+SECRET_CONTENT_PATTERNS = (
+    ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
+    ("certificate", r"-----BEGIN (?:[A-Z0-9]+ )*CERTIFICATE"),
+    ("AWS access key id", r"(?<![A-Z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"),
+    ("GitHub token", r"(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22})"),
+)
 TEXT_SUFFIXES = {
     "",
     ".css",
     ".gitattributes",
     ".gitignore",
     ".html",
+    ".js",
     ".json",
     ".md",
     ".pbxproj",
     ".plist",
     ".py",
     ".sh",
+    ".svg",
     ".swift",
     ".txt",
     ".xcscheme",
@@ -118,7 +149,7 @@ TEXT_SUFFIXES = {
     ".yml",
 }
 PUBLIC_SOURCE_ROOTS = ("App", "Sources", "docs", "scripts", ".github")
-PUBLIC_SOURCE_SUFFIXES = TEXT_SUFFIXES | {".png", ".webp"}
+PUBLIC_SOURCE_SUFFIXES = TEXT_SUFFIXES | IMAGE_SUFFIXES
 
 
 def git_candidates() -> set[str]:
@@ -173,8 +204,9 @@ def _candidate_name_issues(relative: str, parts: set[str], lower_name: str, suff
         (bool(parts & {"mockups", "_mockups"}), f"non-runtime design artifact is public: {relative}"),
         (lower_name in {".ds_store", "thumbs.db", "desktop.ini"}, f"filesystem metadata is public: {relative}"),
         (_is_environment_file(lower_name), f"environment file is public: {relative}"),
-        (suffix in SECRET_SUFFIXES, f"credential/signing material is public: {relative}"),
+        (_is_secret_file(lower_name, suffix), f"credential/signing material is public: {relative}"),
         (suffix in MEDIA_SUFFIXES, f"classroom media/export format is public: {relative}"),
+        (_is_misplaced_image(relative, suffix), f"image outside the public image folders: {relative}"),
         (_is_working_document(relative, lower_name, suffix), f"working audit/plan document is public: {relative}"),
     )
     return [message for applies, message in checks if applies]
@@ -182,6 +214,17 @@ def _candidate_name_issues(relative: str, parts: set[str], lower_name: str, suff
 
 def _is_environment_file(lower_name: str) -> bool:
     return lower_name == ".env" or lower_name.startswith(".env.")
+
+
+def _is_secret_file(lower_name: str, suffix: str) -> bool:
+    return suffix in SECRET_SUFFIXES or lower_name in SECRET_FILE_NAMES
+
+
+def _is_misplaced_image(relative: str, suffix: str) -> bool:
+    if suffix not in IMAGE_SUFFIXES or relative.startswith(IMAGE_DIRECTORIES):
+        return False
+    parts = Path(relative).parts
+    return not (parts[0] == "App" and "Assets.xcassets" in parts[1:-1])
 
 
 def _is_agent_artifact(lower_name: str) -> bool:
@@ -233,12 +276,22 @@ def _text_issues(path: Path, relative: str) -> tuple[list[str], int, int]:
         return [f"public text file is not UTF-8: {relative}"], 0, 0
     issues = _trailing_whitespace_issues(text, relative)
     issues.extend(_writing_policy_issues(text, relative))
+    issues.extend(_secret_content_issues(text, relative))
     if re.search(r"0\.1\.0-alpha(?!\.\d)", text):
         issues.append(f"stale prerelease identifier: {relative}")
     if path.suffix.lower() != ".md":
         return issues, 1, 0
     issues.extend(_markdown_link_issues(path, relative, text))
     return issues, 1, 1
+
+
+def _secret_content_issues(text: str, relative: str) -> list[str]:
+    return [
+        f"{label} in public text: {relative}:{line_number}"
+        for line_number, line in enumerate(text.splitlines(), start=1)
+        for label, pattern in SECRET_CONTENT_PATTERNS
+        if re.search(pattern, line)
+    ]
 
 
 def _writing_policy_issues(text: str, relative: str) -> list[str]:
@@ -329,7 +382,7 @@ def _candidate_issues(relative: str) -> tuple[list[str], int, int]:
     issues = _candidate_name_issues(relative, parts, lower_name, suffix)
     file_issues, file_size = _candidate_file_issues(path, relative)
     issues.extend(file_issues)
-    if file_size is None or _is_environment_file(lower_name) or suffix in SECRET_SUFFIXES:
+    if file_size is None or _is_environment_file(lower_name) or _is_secret_file(lower_name, suffix):
         return issues, 0, 0
     if not _is_public_text(path):
         return issues, 0, 0
