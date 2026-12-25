@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
+from scripts import prepare_gaussian_model as prepare
 from scripts.prepare_gaussian_model import copy_exact_response, verify
 
 
@@ -90,6 +91,55 @@ class VerifyPackageTests(unittest.TestCase):
     def test_hash_mismatch_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "hash/size mismatch"):
             self.verify_in(lambda package, root: (package / "a.bin").write_bytes(b"MEMBER"))
+
+
+class InstallTests(unittest.TestCase):
+    CONTENT: ClassVar = {"https://x/M.mlpackage/a.bin": b"weights", "https://x/LICENSE": b"terms"}
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.directory = self.root / "Models"
+        self.loaded: list[str] = []
+
+        def pin(address: str) -> tuple[int, str]:
+            return len(self.CONTENT[address]), hashlib.sha256(self.CONTENT[address]).hexdigest()
+
+        def download(address: str, destination: Path, size: int, relative: str) -> None:
+            self.loaded.append(relative)
+            destination.write_bytes(self.CONTENT[address])
+
+        model = prepare.PinnedModel(
+            "M.mlpackage", "https://x/M.mlpackage", {"a.bin": pin("https://x/M.mlpackage/a.bin")}, "notice",
+            {"M-LICENSE.txt": ("https://x/LICENSE", *pin("https://x/LICENSE"))},
+        )
+        for patch in (
+            mock.patch.object(prepare, "download", side_effect=download),
+            mock.patch.object(prepare, "ROOT", self.root),
+            mock.patch.dict(prepare.MODELS, {"sharp": model}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_main(self, *arguments: str) -> int:
+        with mock.patch("sys.argv", ["prepare", "--model", "sharp", *arguments]), mock.patch("sys.stdout", io.StringIO()):
+            return prepare.main()
+
+    def test_terms_are_installed_before_the_package(self) -> None:
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.loaded, ["M-LICENSE.txt", "a.bin"])
+        self.assertEqual({path.name for path in self.directory.iterdir()}, {"M.mlpackage", "M-LICENSE.txt"})
+
+    def test_missing_terms_are_restored_without_the_package(self) -> None:
+        package = self.directory / "M.mlpackage"
+        package.mkdir(parents=True)
+        (package / "a.bin").write_bytes(self.CONTENT["https://x/M.mlpackage/a.bin"])
+        with self.assertRaisesRegex(ValueError, "companion file is missing"):
+            self.run_main("--verify")
+        self.assertEqual(self.loaded, [])
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.loaded, ["M-LICENSE.txt"])
 
 
 if __name__ == "__main__":

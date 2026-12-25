@@ -15,7 +15,7 @@ for point in original {
     precondition(abs(abs(point.x) - 0.5) < 0.00001)
     precondition(abs(abs(point.y) - 0.5) < 0.00001)
     precondition(point.point.red == 1 && point.point.blue == 0)
-    precondition((0.8...1.5).contains(point.cameraDepth))
+    precondition((GaussianDepthSurface.nearestDepth...GaussianDepthSurface.farthestDepth).contains(point.cameraDepth))
 }
 precondition(original.map(\.cameraDepth) == original.map(\.cameraDepth).sorted(by: >))
 precondition(original[3].x - shifted[3].x > original[0].x - shifted[0].x)

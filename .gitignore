@@ -6,6 +6,8 @@ desktop.ini
 
 # SwiftPM and Xcode output
 /Models/
+*.mlpackage/
+*.mlmodelc/
 /.build/
 /build/
 /.swiftpm/

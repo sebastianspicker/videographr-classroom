@@ -36,6 +36,8 @@ struct GaussianExplorationSheet: View {
     @State private var settings = GaussianViewSettings()
     @State private var generation = UUID()
     @State private var isClosing = false
+    /// After a memory warning a retry must not start the large model again.
+    @State private var savesMemory = false
 
     var body: some View {
         NavigationStack {
@@ -87,7 +89,7 @@ struct GaussianExplorationSheet: View {
         guard isAuthorized else { close(); return }
         do {
             let generated = try await GaussianFrameGenerator.generate(
-                request, modelURL: GaussianFrameGenerator.bundledModelURL,
+                request, models: savesMemory ? GaussianModels.bundled.savingMemory : .bundled,
                 isAuthorized: { generation == token && isAuthorized },
                 onProgress: { nextStage in
                     await MainActor.run {
@@ -128,6 +130,7 @@ struct GaussianExplorationSheet: View {
         GaussianFrameGenerator.discardCachedModel()
         if case .unavailable = phase { return }
         guard !isClosing else { return }
+        savesMemory = true
         let error = GaussianFrameError.insufficientMemory
         fail(error.localizedDescription, canRetry: error.canRetry)
         generation = UUID()
@@ -239,18 +242,18 @@ struct GaussianExplorationContent: View {
             if settings.showsSource {
                 Image(result.sourceImage, scale: 1, label: Text("Originalstandbild aus der Aufnahme"))
                     .resizable()
-                    .modifier(GaussianImageFrame(aspectRatio: result.surface.aspectRatio, heightLimit: heightLimit))
+                    .modifier(GaussianImageFrame(aspectRatio: result.aspectRatio, heightLimit: heightLimit))
                     .accessibilityIdentifier("reflect.gaussian.source")
             } else if isWide {
                 HStack(alignment: .top, spacing: Space.xl) {
                     perspective(result, heightLimit: heightLimit)
                         .fixedSize(horizontal: false, vertical: true) // the hatched edge would fill the row
-                    cameraControls(aspectRatio: result.surface.aspectRatio)
+                    cameraControls(result.scene)
                         .frame(width: viewport.width * 0.34)
                 }
             } else {
                 perspective(result, heightLimit: heightLimit)
-                cameraControls(aspectRatio: result.surface.aspectRatio)
+                cameraControls(result.scene)
                     .padding(.top, Space.s)
             }
             FactRow(
@@ -258,6 +261,7 @@ struct GaussianExplorationContent: View {
                 value: reflectionTimecode(Int64(result.actualTime.seconds * 1_000)),
                 mono: true
             )
+            FactRow(key: "Modell", value: result.model.title, identifier: "reflect.gaussian.model")
         }
     }
 
@@ -282,11 +286,11 @@ struct GaussianExplorationContent: View {
     private func perspective(_ result: GaussianFrameResult, heightLimit: CGFloat) -> some View {
         HypothesisBlock {
             GaussianExplorationCanvas(
-                surface: result.surface, sourceImage: result.sourceImage, camera: $settings.camera,
+                result: result, camera: $settings.camera,
                 allowsDragging: settings.allowsDragging, marksUncertainty: settings.marksUncertainty,
                 onFailure: onRenderFailure
             )
-            .modifier(GaussianImageFrame(aspectRatio: result.surface.aspectRatio, heightLimit: heightLimit))
+            .modifier(GaussianImageFrame(aspectRatio: result.aspectRatio, heightLimit: heightLimit))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Experimentelle Perspektivansicht aus geschätzter Tiefe")
             .accessibilityValue(settings.camera.positionDE)
@@ -328,7 +332,7 @@ struct GaussianExplorationContent: View {
 
     // MARK: Controls
 
-    private func cameraControls(aspectRatio: Float) -> some View {
+    private func cameraControls(_ scene: GaussianScene) -> some View {
         VStack(alignment: .leading, spacing: Space.l) {
             heading("Blickpunkt ändern")
             ForEach([GaussianCameraAxis.horizontal, .vertical, .dolly]) { axis in
@@ -355,7 +359,7 @@ struct GaussianExplorationContent: View {
                     ? "Ziehen Sie im Bild. Zum Scrollen wischen Sie außerhalb des Bildes."
                     : "Ziehen im Bild ist ausgeschaltet, damit Sie durch die Seite scrollen können.")
             }
-            GaussianPositionMap(camera: settings.camera, surfaceAspectRatio: aspectRatio)
+            GaussianPositionMap(camera: settings.camera, lens: scene.lens, depthRange: scene.depthRange)
         }
     }
 
@@ -382,7 +386,7 @@ struct GaussianExplorationContent: View {
                 .accessibilityIdentifier("reflect.gaussian.prompts")
             }
             DisclosureGroup("Was diese Ansicht zeigen kann") {
-                Text("Die KI schätzt relative Tiefe. Daraus entsteht eine unvollständige 2,5D-Oberfläche mit kleinen Perspektivänderungen. Schraffierte Flächen haben keine Bildinformation: Die Kamera hat dort nichts aufgenommen, oder an einer Tiefenkante öffnet sich eine Lücke. Auch unmarkierte Flächen beruhen auf geschätzter Tiefe. Geometrie und Größen sind nicht vermessen; die Ansicht zeigt keine zusätzlich aufgenommenen Ereignisse. Eine geometrische Ansicht von einem anderen Ort zeigt nicht, was eine Person dort gesehen oder erlebt hat.")
+                Text("Ein KI-Modell schätzt aus dem Standbild die räumliche Tiefe. Daraus entsteht eine unvollständige Darstellung für kleine Perspektivänderungen. SHARP zeichnet dabei auch die sichtbaren Flächen neu; die Aufnahme selbst zeigt nur „Original“. Schraffierte Flächen haben keine Bildinformation: Die Kamera hat dort nichts aufgenommen, oder an einer Tiefenkante öffnet sich eine Lücke. Die Schraffur ist unvollständig: Vor allem neben Umrissen können Flächen sichtbar bleiben, die nicht aufgenommen wurden und die ein Modell ergänzt hat. Auch unmarkierte Flächen beruhen auf geschätzter Tiefe. Geometrie und Größen sind nicht vermessen; die Ansicht zeigt keine zusätzlich aufgenommenen Ereignisse. Eine geometrische Ansicht von einem anderen Ort zeigt nicht, was eine Person dort gesehen oder erlebt hat.")
                     .font(Typeface.callout)
                     .foregroundStyle(Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -490,7 +494,7 @@ private struct GaussianAxisControl: View {
     }
 }
 
-/// Must match the colours in GaussianMetalView: background hatching and uncertainty tint.
+/// Must match the colours in GaussianShaders: background hatching and uncertainty tint.
 private enum GaussianLegend {
     static let base = Color(red: 0.055, green: 0.065, blue: 0.08)
     static let stripe = Color(red: 0.36, green: 0.38, blue: 0.42)
@@ -498,8 +502,7 @@ private enum GaussianLegend {
 }
 
 private struct GaussianExplorationCanvas: View {
-    let surface: GaussianDepthSurface
-    let sourceImage: CGImage
+    let result: GaussianFrameResult
     @Binding var camera: GaussianCamera
     let allowsDragging: Bool
     let marksUncertainty: Bool
@@ -508,7 +511,7 @@ private struct GaussianExplorationCanvas: View {
 
     var body: some View {
         GeometryReader { proxy in
-            GaussianMetalView(surface: surface, sourceImage: sourceImage, camera: camera, marksUncertainty: marksUncertainty, onFailure: onFailure)
+            GaussianMetalView(result: result, camera: camera, marksUncertainty: marksUncertainty, onFailure: onFailure)
                 .gesture(DragGesture().onChanged { value in
                     if dragStart == nil { dragStart = camera }
                     guard let start = dragStart else { return }
@@ -526,10 +529,14 @@ private struct GaussianExplorationCanvas: View {
 /// Top-down view (x right, z away) of the virtual camera relative to the recording camera, at unexaggerated scale of the assumed display units.
 private struct GaussianPositionMap: View {
     let camera: GaussianCamera
-    let surfaceAspectRatio: Float
+    let lens: GaussianLens
+    let depthRange: ClosedRange<Float>
 
     private var frame: GaussianViewFrame { GaussianViewFrame(camera: camera) }
-    private static let zRange: ClosedRange<Float> = -0.15...1.6
+    /// Deep rooms are cut off, because the camera's small moves would not show otherwise.
+    private var farthest: Float { min(depthRange.upperBound, GaussianDepthSurface.farthestDepth) }
+    private var isCutOff: Bool { farthest < depthRange.upperBound }
+    private var zRange: ClosedRange<Float> { -0.15...farthest * 1.07 }
 
     private var heightText: String {
         let y = frame.position.y
@@ -547,7 +554,7 @@ private struct GaussianPositionMap: View {
                 HStack(spacing: Space.l) { key }
                 VStack(alignment: .leading, spacing: Space.xs) { key }
             }
-            Text("Blick von oben. \(heightText) Der Maßstab ist geschätzt, nicht vermessen.")
+            Text("Blick von oben. \(heightText) \(isCutOff ? "Der Raum reicht weiter, als die Karte zeigt. " : "")Der Maßstab ist geschätzt, nicht vermessen.")
                 .font(Typeface.caption)
                 .foregroundStyle(Ink.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -571,21 +578,22 @@ private struct GaussianPositionMap: View {
     }
 
     private func draw(_ context: inout GraphicsContext, size: CGSize) {
-        let tanH = tan(GaussianDepthSurface.verticalFieldOfViewDegrees * .pi / 360) * surfaceAspectRatio
-        let near = GaussianDepthSurface.nearestDepth, far = GaussianDepthSurface.farthestDepth
+        let tanH = lens.tangent.x, zRange = zRange
+        let near = depthRange.lowerBound, far = farthest
         let halfWidth = max(far * tanH, 0.25) * 1.05
-        let scale = CGFloat(min(Float(size.height) / (Self.zRange.upperBound - Self.zRange.lowerBound),
+        let scale = CGFloat(min(Float(size.height) / (zRange.upperBound - zRange.lowerBound),
                                 Float(size.width) / (2 * halfWidth)))
         func point(_ x: Float, _ z: Float) -> CGPoint {
             CGPoint(x: size.width / 2 + CGFloat(x) * scale,
-                    y: size.height - CGFloat(z - Self.zRange.lowerBound) * scale)
+                    y: size.height - CGFloat(z - zRange.lowerBound) * scale)
         }
         var area = Path()
-        area.move(to: point(-near * tanH, near))
+        area.move(to: point(-far * tanH, far))
+        area.addLine(to: point(-near * tanH, near))
         area.addLine(to: point(near * tanH, near))
         area.addLine(to: point(far * tanH, far))
-        area.addLine(to: point(-far * tanH, far))
-        area.closeSubpath()
+        // The far side stays open where the room goes on.
+        if !isCutOff { area.closeSubpath() }
         context.fill(area, with: .color(Ink.human.opacity(0.18)))
         context.stroke(area, with: .color(Ink.human.opacity(0.5)), lineWidth: 1)
 

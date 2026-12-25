@@ -9,7 +9,14 @@ let orientation = CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : "
 precondition((48...1920).contains(width) && (48...1920).contains(height))
 precondition(width % 2 == 0 && height % 2 == 0)
 precondition(orientation == "rotated" || orientation == "unrotated")
-let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+let writer = try AVAssetWriter(outputURL: output, fileType: output.pathExtension == "mov" ? .mov : .mp4)
+if CommandLine.arguments.count > 5, let focalLength = Float(CommandLine.arguments[5]) {
+    let lens = AVMutableMetadataItem()
+    lens.identifier = AVMetadataIdentifier("mdta/com.apple.quicktime.camera.focal_length.35mm_equivalent")
+    lens.dataType = kCMMetadataBaseDataType_Float32 as String
+    lens.value = NSNumber(value: focalLength)
+    writer.metadata = [lens]
+}
 let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
     AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height
 ])
@@ -50,4 +57,4 @@ let semaphore = DispatchSemaphore(value: 0)
 writer.finishWriting { semaphore.signal() }
 precondition(semaphore.wait(timeout: .now() + 30) == .success)
 precondition(writer.status == .completed, "Video encoding failed")
-print("PASS: created synthetic \(orientation) \(width)×\(height) MP4")
+print("PASS: created synthetic \(orientation) \(width)×\(height) video")

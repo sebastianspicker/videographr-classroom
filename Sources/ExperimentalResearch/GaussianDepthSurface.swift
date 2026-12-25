@@ -60,29 +60,31 @@ public struct GaussianDepthSurface: Equatable, Sendable {
         case unavailableDepth
     }
 
-    public static let maximumPointCount = 20_000
-    /// Estimated camera field of view; recordings do not contain calibrated intrinsics.
-    public static let verticalFieldOfViewDegrees: Float = 55
-    /// Arbitrary scene units of the robust depth range, not metres.
-    public static let nearestDepth: Float = 0.8
-    public static let farthestDepth: Float = 1.5
+    /// Room for one splat per value of the 518 × 392 depth map.
+    public static let maximumPointCount = 210_000
+    /// Arbitrary scene units of the robust depth range, not metres. The model does not know how
+    /// many times farther the wall is than the first desk; three times is the assumption that
+    /// stays closest to small and large rooms alike in the synthetic benchmark.
+    public static let nearestDepth: Float = 0.7
+    public static let farthestDepth: Float = 2.1
     /// Footprint standard deviation in grid steps. Colour comes from the source frame, so
     /// the overlap closes coverage gaps without blurring: at least 98% source-view coverage
     /// away from occlusion edges, where shrunken footprints keep holes open.
     public static let footprintSteps: Float = 0.7
     /// Normalized disparity difference that counts as an occlusion edge, not a surface.
-    public static let disparityJump: Float = 0.2
+    public static let disparityJump: Float = 0.06
     /// Largest depth change per fronto-parallel step: a surface tilted about 80 degrees
     /// from fronto-parallel.
     /// Steeper estimates are clamped so a grazing surfel cannot reach across the scene.
     public static let maximumSlope: Float = 6
     public let points: [GaussianPoint]
     public let aspectRatio: Float
+    public let lens: GaussianLens
 
     /// Both arrays sample the same oriented-frame UVs. Depth is relative inverse depth.
-    /// The robust range maps to arbitrary scene units [0.8, 1.5], not metres.
+    /// The robust range maps to arbitrary scene units, not metres.
     public static func make(
-        width: Int, height: Int, rgba: [UInt8], inverseDepth: [Float], aspectRatio: Float
+        width: Int, height: Int, rgba: [UInt8], inverseDepth: [Float], aspectRatio: Float, focalLength35mm: Float? = nil
     ) throws -> Self {
         guard width >= 2, height >= 2, width <= maximumPointCount / height,
               aspectRatio.isFinite, (0.1...10).contains(aspectRatio)
@@ -107,10 +109,10 @@ public struct GaussianDepthSurface: Equatable, Sendable {
         let depths = disparities.map { disparity in
             min(farthestDepth, max(nearestDepth, 1 / (farInverse + disparity * inverseSpan)))
         }
-        let tangent = tan(verticalFieldOfViewDegrees * .pi / 360)
+        let lens = GaussianLens(aspectRatio: aspectRatio, focalLength35mm: focalLength35mm)
         // Fronto-parallel size of one grid step per unit depth.
-        let stepX = tangent * aspectRatio * 2 / Float(width)
-        let stepY = tangent * 2 / Float(height)
+        let stepX = lens.tangent.x * 2 / Float(width)
+        let stepY = lens.tangent.y * 2 / Float(height)
         // Depth change per grid step from the neighbours on the same surface. A neighbour
         // across a disparity jump is another object, so it is neither used nor bridged.
         func slope(_ index: Int, _ offset: Int, hasPrevious: Bool, hasNext: Bool) -> (depth: Float, edge: Bool) {
@@ -140,7 +142,7 @@ public struct GaussianDepthSurface: Equatable, Sendable {
                 let steps = footprintSteps * (horizontal.edge || vertical.edge ? 0.65 : 1)
                 // P(u, v) = z * ray(u, v), so a grid step moves z * dRay + dz * ray. The ray
                 // term projects to nothing in the source view and only matters once it moves.
-                let ray = SIMD3((2 * u - 1) * tangent * aspectRatio, (1 - 2 * v) * tangent, 1)
+                let ray = SIMD3((2 * u - 1) * lens.tangent.x, (1 - 2 * v) * lens.tangent.y, 1)
                 let limitX = maximumSlope * z * stepX
                 let limitY = maximumSlope * z * stepY
                 points.append(GaussianPoint(
@@ -158,7 +160,18 @@ public struct GaussianDepthSurface: Equatable, Sendable {
                 ))
             }
         }
-        return Self(points: points, aspectRatio: aspectRatio)
+        return Self(points: points, aspectRatio: aspectRatio, lens: lens)
+    }
+
+    /// Far-to-near point indices for a view direction. Camera depth differs from
+    /// `dot(point, forward)` only by a per-camera constant, so moving the camera without
+    /// turning it never changes the order.
+    public func drawOrder(forward: SIMD3<Float>) -> [UInt32] {
+        points.withUnsafeBufferPointer { points in
+            GaussianDrawOrder.farToNear(count: points.count) { index in
+                points[index].x * forward.x + points[index].y * forward.y + points[index].z * forward.z
+            }
+        }
     }
 }
 
@@ -196,6 +209,14 @@ public struct GaussianViewFrame: Equatable, Sendable {
     public let up: SIMD3<Float>
     public let forward: SIMD3<Float>
     public let position: SIMD3<Float>
+
+    /// Any orthonormal basis; the app itself only uses the bounded cameras below.
+    public init(right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>, position: SIMD3<Float>) {
+        self.right = right
+        self.up = up
+        self.forward = forward
+        self.position = position
+    }
 
     public init(camera: GaussianCamera) {
         guard camera.yawDegrees != 0 || camera.pitchDegrees != 0 else {
@@ -243,28 +264,51 @@ public enum GaussianEvidence {
     public static let stretchFull: Float = 3
     /// Floor for points beside an occlusion edge, where the depth estimate is least reliable.
     public static let occlusionEdgeUncertainty: Float = 0.5
+    /// A displayed point counts as recorded while it lies at the surface that the recording camera
+    /// saw in that direction. The share falls from 1 to 0 between these relative distances behind it.
+    public static let recordedTolerance: ClosedRange<Float> = 0.03...0.07
+    /// Pixels fade from hatching to picture between these recorded shares.
+    public static let hatchFade: ClosedRange<Float> = 0.4...0.6
+
+    /// Shadow-map test: `depth` is the distance of a displayed point from the recording camera,
+    /// `front` the distance of the first surface in the same direction, or 0 without one.
+    public static func recordedShare(depth: Float, front: Float) -> Float {
+        guard depth.isFinite, front > 0 else { return 0 }
+        return 1 - ramp(depth / front - 1, in: recordedTolerance)
+    }
+
+    /// Smooth step between the bounds of `range`.
+    public static func ramp(_ value: Float, in range: ClosedRange<Float>) -> Float {
+        let t = min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))
+        return t * t * (3 - 2 * t)
+    }
 
     public static func uncertainty(stretch: Float, isOcclusionEdge: Bool) -> Float {
         guard stretch.isFinite else { return 1 }
-        let t = min(1, max(0, (stretch - stretchOnset) / (stretchFull - stretchOnset)))
-        return max(t * t * (3 - 2 * t), isOcclusionEdge ? occlusionEdgeUncertainty : 0)
+        return max(ramp(stretch, in: stretchOnset...stretchFull), isOcclusionEdge ? occlusionEdgeUncertainty : 0)
     }
 }
 
 public enum GaussianProjection {
-    public static let tangent = tan(GaussianDepthSurface.verticalFieldOfViewDegrees * .pi / 360)
     /// Points at or nearer than this camera depth are culled.
     public static let nearClip: Float = 0.05
-    /// Largest footprint standard deviation in vertical normalized device units.
+    /// Largest footprint standard deviation of depth splats in vertical normalized device units.
     public static let maximumSigma: Float = 0.04
+    /// Pixels² added to the footprint of SHARP splats, so those below a pixel do not flicker.
+    public static let minimumVariance: Float = 0.1
 
     /// Perspective projection and far-to-near order for premultiplied alpha compositing.
     /// Reference for the GPU renderer, which evaluates the same math per vertex.
     public static func project(
         _ surface: GaussianDepthSurface, camera: GaussianCamera
     ) -> [GaussianProjectedPoint] {
-        let frame = GaussianViewFrame(camera: camera)
-        let scale = SIMD2(1 / (tangent * surface.aspectRatio), 1 / tangent)
+        project(surface, frame: GaussianViewFrame(camera: camera))
+    }
+
+    public static func project(
+        _ surface: GaussianDepthSurface, frame: GaussianViewFrame
+    ) -> [GaussianProjectedPoint] {
+        let scale = 1 / surface.lens.tangent
         return surface.points.compactMap { point -> GaussianProjectedPoint? in
             let delta = SIMD3(point.x, point.y, point.z) - frame.position
             let depth = (delta * frame.forward).sum()
@@ -302,33 +346,5 @@ public enum GaussianProjection {
                 stretch: determinant / max(point.sourceFootprintArea, 1e-12), point: point
             )
         }.sorted { $0.cameraDepth > $1.cameraDepth }
-    }
-
-    /// Far-to-near point indices for a view direction. Camera depth differs from
-    /// `dot(point, forward)` only by a per-camera constant, so translation never
-    /// changes the order. Ties fall back to the point index, which keeps the order
-    /// unique; passing the previous order makes a small re-orientation cheaper to sort.
-    /// `previous` must be an earlier result for this surface; other lengths are ignored.
-    public static func drawOrder(
-        _ surface: GaussianDepthSurface, forward: SIMD3<Float>, reusing previous: [UInt32] = []
-    ) -> [UInt32] {
-        // Each composite sorts by descending view depth, then ascending index. An integer
-        // sort without a comparator closure is several times faster than comparing floats.
-        let points = surface.points
-        var composites: [UInt64]
-        if previous.count == points.count {
-            composites = previous.map { index in composite(points[Int(index)], index: index, forward: forward) }
-        } else {
-            composites = points.indices.map { index in composite(points[index], index: UInt32(index), forward: forward) }
-        }
-        composites.sort()
-        return composites.map { UInt32(truncatingIfNeeded: $0) }
-    }
-
-    private static func composite(_ point: GaussianPoint, index: UInt32, forward: SIMD3<Float>) -> UInt64 {
-        // Adding zero folds -0 into +0; points are finite, so the bit order matches value order.
-        let bits = (point.x * forward.x + point.y * forward.y + point.z * forward.z + 0).bitPattern
-        let ascending = bits & 0x8000_0000 == 0 ? bits | 0x8000_0000 : ~bits
-        return UInt64(~ascending) << 32 | UInt64(index)
     }
 }

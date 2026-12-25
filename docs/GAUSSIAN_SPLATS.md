@@ -12,8 +12,11 @@ default so the page remains scrollable. Reset returns to the original camera.
 The comparison control shows the original recorded frame.
 
 The perspective view keeps three layers visibly apart. A diagonal hatch
-marks screen area without image information: area the camera did not record
-(disocclusion holes, outside the frame) and gaps that open at depth edges.
+marks screen area without image information: area the camera did not record,
+because something stood in front of it or because it lies outside the frame. A model
+may fill such area with plausible content; the app covers it with the hatch instead.
+The test uses estimated depth, so the hatch can be shifted or incomplete, see
+[Measured quality](#measured-quality).
 
 **Dehnung und Tiefenkanten markieren** tints splats amber where the displayed
 footprint covers more than 1.5 times its recorded area, that is, where the
@@ -23,11 +26,13 @@ estimate. Unmarked areas also rest on estimated depth; they are not shown to be
 accurate.
 
 A top-down position map shows the virtual camera against the
-recording camera and the assumed display depth range, without exaggeration;
+recording camera and the display depth range, without exaggeration;
 height is given in words, and the scale is estimated, not measured.
 
 The perspective sits in the app's marked block for unvalidated hypotheses, and
-the sheet states that depth is estimated from one image and not measured.
+the sheet states that depth is estimated from one image and not measured. It names the
+model that produced the view. SHARP also redraws visible surfaces, so only "Original"
+shows the recording.
 
 A collapsed list of discussion prompts supports reflection; it is not an evaluation,
 and answers are not saved.
@@ -53,65 +58,94 @@ before publishing a result, on session changes and periodically while viewing. C
 clock invalidates the result.
 
 Closing the sheet, leaving Reflection or making the app inactive clears the
-displayed scene and releases the depth model. A memory warning also clears both,
-but the sheet stays open, says that memory ran out and offers a retry. Returning
+displayed scene and releases the loaded model. A memory warning also clears both,
+but the sheet stays open, says that memory ran out and offers a retry, which then uses
+the small depth model if it is bundled. Returning
 to the recording leaves playback paused. Canceled native work may finish before releasing
 its temporary buffers; its result is never published.
 
-## Prepare the optional model
+## Prepare the optional models
+
+The app can use two models. Both are optional and neither is part of this repository.
+
+| | SHARP (compact version) | Depth Anything V2 Small |
+|---|---|---|
+| Result | about 1.18 million splats with their own color and extent | relative depth, from which the app builds 203,056 splats |
+| Used | when bundled, on iOS 18 or newer, with enough free memory | otherwise, and when SHARP fails |
+| Download | 376 MB | 50 MB |
+| License | non-commercial research only | Apache-2.0 |
 
 Before building the iOS app, run from the repository root:
 
 ```bash
 python3 scripts/prepare_gaussian_model.py
-python3 scripts/prepare_gaussian_model.py --verify
+python3 scripts/prepare_gaussian_model.py --model sharp
 ```
 
-The setup command downloads approximately 50 MB of public model files. It pins
-the revision, membership, size and SHA-256 digest of each file. `--verify` is
-offline and ignores Finder's `.DS_Store`. Files live in the ignored `Models/` directory; do not commit weights or
-compiled models. The Xcode resource phase verifies an installed model, compiles
-it with `coremlcompiler` and bundles the compiled `.mlmodelc` and the license
-notices without downloading anything. A build without the
-model remains usable, but perspective generation reports that it is unavailable.
-Every build replaces what an earlier or interrupted build left in the bundle, and
-removes it when the local model is absent. A package with missing files counts as
-absent and prints a warning; a wrong checksum fails the build.
+Add `--verify` to check an installed model without network access. The script pins
+the revision, membership, size and SHA-256 digest of each file and ignores Finder's
+`.DS_Store`. Files live in the ignored `Models/` directory; do not commit weights or
+compiled models.
 
-The app never compiles a model at run time. Only the check scripts pass an
-uncompiled package; they share one compiled copy in the user's caches folder,
-which a newer package replaces.
+The Xcode resource phase verifies the installed models, compiles them with
+`coremlcompiler` and bundles the compiled `.mlmodelc` with the license texts, without
+downloading anything. A build without models remains usable, but perspective
+generation reports that it is unavailable. Every build replaces what an earlier or
+interrupted build left in the bundle, and removes it when the local model is absent.
+A package with missing files counts as absent and prints a warning; a wrong checksum
+or a missing SHARP license fails the build. The app never compiles a model at run time.
 
-Simulator builds use CPU inference: the tested iOS 27 Simulator accelerator
-backend returned an all-zero depth image without an inference error, while the
-CPU path produced valid depth. Physical-device builds keep automatic hardware
-selection. Neither path relaxes the checks for invalid or uninformative depth.
+### SHARP
 
-The model is [Apple's Core ML Depth Anything V2 Small F16 conversion](https://huggingface.co/apple/coreml-depth-anything-v2-small),
+The package is the third-party compression
+[sharp-mobile](https://huggingface.co/LiYanan2004/sharp-mobile), revision
+`7afd31c9f328428bda221b68ae9702c894f20e72`, of Apple's
+[SHARP](https://github.com/apple/ml-sharp). Its weights are under the Apple Machine
+Learning Research Model License Agreement: non-commercial scientific research and
+academic development only, no product development or commercial use. The MIT license of
+this repository does not cover them; do not commit them. A build with SHARP may be passed
+on for such research only, under the conditions in
+[Builds with SHARP](../RELEASING.md#builds-with-sharp). The build prints a warning.
+
+According to its author, the compression changes Apple's model as follows: smaller global
+and local image encoders, low-rank layers in the local encoder, and weights stored with 8
+or 16 bits. Projection, decoder and splat assembly are retained. This app compiles the
+package to Core ML's run-time format and changes nothing else.
+
+The app uses SHARP only when 1.8 GB of memory are free. This limit is provisional:
+the model peaked at 1.6 GB on a Mac processor and has not been measured on a phone.
+
+### Depth Anything V2 Small
+
+The package is [Apple's Core ML conversion](https://huggingface.co/apple/coreml-depth-anything-v2-small),
 revision `cfef6f6f2a70783dedc0bfae40cecbc2052285d3`. The Small model uses
 [Apache-2.0](https://github.com/DepthAnything/Depth-Anything-V2#license);
 the bundle includes the license and attribution. The build compiles the package to
 Core ML's run-time format and changes neither weights nor network.
 
+Simulator builds always use this model on the processor: the tested iOS 27 Simulator
+accelerator backend returned an all-zero depth image without an inference error.
+Physical-device builds keep automatic hardware selection. Neither path relaxes the
+checks for invalid or uninformative depth.
+
 ## Architecture and data boundaries
 
 - `ExperimentalResearch/GaussianDepthSurface.swift` owns permission policy,
-  bounded relative-depth normalization, Gaussian construction and projection,
-  and `GaussianEvidence`, which classifies how far a displayed splat departs from
-  recorded pixels.
-- `Reflect/GaussianFrameGenerator.swift` extracts an oriented frame at the paused
-  time, runs Core ML off the main actor and samples matching color/depth UVs.
-  A shared gate permits one native generation job at a time, including jobs
-  completing after cancellation. A canceled or stale result is never published.
-- `GaussianMetalView.swift` renders up to 20,000 surface-aligned Gaussian
-  primitives with depth sorting and premultiplied Gaussian alpha. Each primitive
-  samples the paused source frame, which is uploaded as a GPU texture, so image
-  detail is not limited to the point grid. Points and frame are uploaded once;
-  the vertex shader projects them, so translation changes only update camera
-  uniforms. The far-to-near order is re-sorted only when the viewing angle
-  changes. Rendering runs on demand. A background pass draws the diagonal hatch
-  for unrecorded area, and an optional uncertainty tint colors stretched or
-  depth-edge splats amber.
+  relative-depth normalization, the surface splats and their reference projection, and
+  `GaussianEvidence`, which decides what counts as recorded and what is marked amber.
+- `GaussianCloud.swift` turns the SHARP output into splats in display units;
+  `GaussianLens.swift` holds the field of view, `GaussianScene.swift` either kind of
+  scene and `GaussianDrawOrder.swift` the far-to-near sort.
+- `Reflect/GaussianFrameGenerator.swift` extracts an oriented frame of up to 1920 pixels
+  at the paused time, reads the lens and picks the model. A shared gate permits one native
+  generation job at a time, including jobs completing after cancellation. A canceled or
+  stale result is never published. `GaussianInference.swift` runs Core ML off the main
+  actor. SHARP leaves memory directly after inference; the small depth model stays cached.
+- `GaussianRenderer.swift` draws a scene with Metal and has no UIKit code, so the macOS
+  checks run the same renderer. Splats are uploaded once. A new camera changes a small
+  uniform block; a turn also sorts again, beside the drawing. `GaussianShaders.swift`
+  takes its thresholds from the package. `GaussianMetalView.swift` connects the renderer
+  to an on-demand `MTKView`.
 - `ExperimentalResearch/GaussianCameraDescription.swift` names the camera axes,
   values and steps; `GaussianModelCache.swift` keeps one loaded model and ignores
   a load that began before the model was released.
@@ -120,31 +154,67 @@ Core ML's run-time format and changes neither weights nor network.
   GPU buffers and the frame texture are discarded on exit.
 
 Camera orbit is bounded to 5 degrees horizontally and 4 degrees vertically
-around an arbitrary display focus at the mid-disparity depth (about 1.04). The
-translation limits are 0.10 laterally and 0.08 in depth; combined movement still exposes only the inferred surface. Reset restores the original camera exactly.
+around a display focus in the middle of the depth range (1.05 display units). The
+translation limits are 0.10 laterally and 0.08 in depth. Reset restores the original
+camera exactly.
 
-Each Gaussian is a small disc in the locally estimated depth surface. Its two
-axes follow one grid step along the source columns and rows, including the depth
-change towards neighbours on the same surface; a neighbour across a disparity
-jump counts as another object and is never bridged. The vertex shader projects
-both axes through the local perspective Jacobian, so tilted floors, walls and
-desks keep covering their neighbours after the view changes instead of opening
-gaps. In the source view the depth term projects to nothing: each footprint and
-its texture lookup land on the source pixels under it, and the original render
-matches the frame. The anisotropic covariance is inferred from one depth map,
-not trained from multiple views, and slopes steeper than about 80 degrees from
-fronto-parallel are clamped.
+**Field of view.** It comes from the 35 mm equivalent focal length in the video's
+metadata, which iPhone videos contain and the app writes into its own recordings. It
+names no device, place or person. Without it the app assumes 30 mm.
 
-The model's robust relative inverse depth is mapped affinely in inverse depth to
-the arbitrary range 0.8–1.5, so parallax stays proportional to the model output.
-The estimated 55-degree vertical field of view and arbitrary depth range are
-display assumptions. The recording contains no measured depth or calibrated
-camera trajectory. This is not a trained multi-view 3DGS reconstruction.
+**Depth splats.** Each value of the depth map becomes a small disc in the locally
+estimated surface and samples the full frame, so image detail is not limited to the depth
+grid. Its axes follow one grid step along the source columns and rows, including the depth
+change towards neighbors on the same surface; a neighbor across a disparity jump counts
+as another object and is never bridged. Tilted floors, walls and desks therefore keep
+covering their neighbors after the view changes. Slopes steeper than about 80 degrees
+from fronto-parallel are clamped. The model's relative inverse depth maps affinely to the
+range 0.7 to 2.1. That the farthest point is three times as far as the nearest is an
+assumption.
+
+**SHARP splats.** The model predicts position, extent, rotation, linear color and
+opacity. The app unprojects them with the lens and scales the scene, so that the middle of
+its depth range lies at the display focus.
+
+**Recorded or not.** Each view is drawn in linear light, with the depth of what it shows.
+For every pixel the renderer then asks whether the recording camera saw that point: a
+point more than about 5% behind the first surface in its direction was hidden, and a point
+outside the frame was never recorded. Both are hatched.
+
+The depth range and scale are display assumptions. The recording contains no measured
+depth or calibrated camera trajectory. This is not a trained multi-view 3DGS
+reconstruction.
 
 No footage or generated scene is uploaded. No generated scene or image is saved
 to session storage, human annotations, coding snapshots or study exports.
 The existing metadata-only `.videographrstudy` contract is unchanged. Generated
 views remain potentially identifying while displayed.
+
+## Measured quality
+
+`python3 scripts/verify_gaussian_splats.py --quality` compares moved views with ray-traced
+truth for three synthetic rooms: 35 cm to each side, 30 cm up, 30 cm closer, and a turn of
+5 and 4 degrees. Means of the moved views:
+
+| | PSNR | SSIM | Unrecorded area without hatch | … only behind objects | … and no hatch within 8 pixels | Recorded area hatched |
+|---|---|---|---|---|---|---|
+| Before (20,000 depth splats) | 20.2 dB | 0.747 | 46% | not measured | 23% | 0.8% |
+| Depth Anything V2 Small | 23.4 dB | 0.831 | 26% | 44% | 6% | 1.3% |
+| SHARP | 25.1 dB | 0.865 | 11% | 16% | 2% | 0.7% |
+
+- **The hatch is incomplete.** Outside the recorded frame it is nearly always right. Of the
+  area hidden behind objects, a sixth still shows a picture with SHARP and more than two
+  fifths with the depth model. Most of it lies beside outlines.
+- SHARP is not better everywhere: in the seminar room the depth model has a slightly
+  higher PSNR and SSIM (24.0 to 23.8 dB, 0.871 to 0.865).
+- Tried and left out, because the measured views did not improve: an image-guided median
+  filter for the depth map, adding fine detail of the frame to SHARP splats, and the
+  uncompressed SHARP model (tested in one room).
+
+The conditions are favorable. The rooms are synthetic, contain no people and were used to
+choose the settings. Both models get the exact lens, and the scale of each scene is fitted
+to the true depth, which the app cannot do. Some measured views go slightly beyond the
+camera limits of the app. The numbers say nothing about real classrooms, people or phones.
 
 ## Verification scope
 
@@ -152,40 +222,37 @@ Run the reproducible synthetic macOS checks from the repository root:
 
 ```bash
 python3 scripts/verify_gaussian_splats.py --require-model --require-metal
+python3 scripts/verify_gaussian_splats.py --quality
 ```
 
 This runner is manual: the release gate (`scripts/verify_release.sh`) does not run
 it, so run it whenever the Gaussian sources, shader or model preparation change.
 
-The runner builds real package sources, compiles the production generator, extracts
-the production playback core and Metal shader, and generates synthetic media in
-a temporary directory. It exercises geometry/orbit, authorization, launch ordering,
-seek lifecycle, native inference/cancellation and rendered source alignment.
-It never downloads a model. Without the required flags, unavailable optional
-model/GPU checks are explicitly skipped. `--skip-model` exercises the model-free
-paths; `--keep-artifacts` retains only synthetic diagnostic media/build artifacts
-at the printed temporary path. Offscreen GPU packing is a test adapter, not an
-execution of the UIKit wrapper.
+The runner builds real package sources, compiles the production generator and renderer,
+extracts the production playback core, and generates synthetic media in a temporary
+directory. It exercises geometry/orbit, authorization, launch ordering, seek lifecycle,
+native inference/cancellation and rendered source alignment. It never downloads a model.
+Without the required flags, unavailable optional model/GPU checks are explicitly skipped.
+`--skip-model` exercises the model-free paths; `--processor-only` runs the models without
+accelerators; `--quality` needs no GPU and fails below fixed quality floors;
+`--keep-artifacts` retains only synthetic media, images and build artifacts at the printed
+temporary path. The runner does not execute the UIKit wrapper.
 
 Package tests, maintained outside this public repository, cover geometry,
-surface-aligned footprints and texture mapping, occlusion edges, invalid inputs, camera bounds and authorization,
-plus the footprint-stretch measure, `GaussianEvidence` and the occlusion-edge flag. The
-offscreen render check compares GPU pixels with the CPU reference projection
-along both projected axes, including the bilinear source-texture lookup. It also
-checks that the amber marking changes only marked splats (none in the unmoved
-synthetic source view) and that the hatch shader compiles and draws stripes.
-The shader repeats the `GaussianEvidence` thresholds as literals; change both
-together. Whether the hatch, marking, position map or prompts help learners
-calibrate their claims is untested; see the hypotheses in the teacher-education
-document.
+surface-aligned footprints and texture mapping, unprojection of SHARP splats, lens, draw
+order, occlusion edges, invalid inputs, camera bounds and authorization, plus
+`GaussianEvidence`. The offscreen render check draws a synthetic room in landscape and
+portrait and compares the GPU pictures with a CPU reference. It fails if the source view
+does not show the recorded frame, or if hatch or amber marking are missing.
+Whether the hatch, marking, position map or prompts help learners calibrate their claims
+is untested; see the hypotheses in the teacher-education document.
 
 The runner exercises the production generator on macOS with synthetic
 rotated portrait, unrotated 4:3 and unrotated 16:9 MP4s and the pinned model:
 frame timing, orientation, aspect preservation, finite geometry and source-color
-alignment. The portrait fixture also exercises the production shader,
-non-frame-aligned pause times, inference, cancellation, queued cancellation,
-source-view alignment and changed-perspective rendering. `scripts/test_*.py`
-covers download limits, package verification and bundling with present, leftover,
+alignment. The portrait fixture also exercises non-frame-aligned pause times, inference,
+cancellation and queued cancellation. `scripts/test_*.py` covers download limits,
+installation with license, package verification and bundling with present, leftover,
 incomplete, altered and missing models.
 
 The Xcode app-unit target also includes a real-model iOS generation test using

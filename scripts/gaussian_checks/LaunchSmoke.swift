@@ -50,18 +50,18 @@ import SessionCore
         } catch GaussianFrameError.staleRequest { }
         precondition(!frozen)
         do {
-            _ = try await GaussianFrameGenerator.generate(request, modelURL: nil)
+            _ = try await GaussianFrameGenerator.generate(request, models: GaussianModels(urls: [:]))
             fatalError("Missing model accepted")
         } catch GaussianFrameError.modelUnavailable { }
-        let nonexistentModel = URL(fileURLWithPath: "/synthetic-not-read.mlpackage")
+        let nonexistent = GaussianModels(urls: [.depth: URL(fileURLWithPath: "/synthetic-not-read.mlmodelc")])
         do {
-            _ = try await GaussianFrameGenerator.generate(request, modelURL: nonexistentModel,
+            _ = try await GaussianFrameGenerator.generate(request, models: nonexistent,
                 isAuthorized: { false })
             fatalError("Unauthorized generation accepted")
         } catch is CancellationError { }
         let authorization = AuthorizationBox()
         do {
-            _ = try await GaussianFrameGenerator.generate(request, modelURL: nonexistentModel,
+            _ = try await GaussianFrameGenerator.generate(request, models: nonexistent,
                 isAuthorized: { authorization.permits },
                 onProgress: { stage in
                     if stage == .extractingFrame {

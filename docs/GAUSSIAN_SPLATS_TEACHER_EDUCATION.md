@@ -68,11 +68,15 @@ selecting only among fixed pictures. The original paper establishes a rendering
 method, not an educational intervention. [Kerbl et al. 2023](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/)
 
 The current app takes a narrower technical route. It extracts one paused video
-frame, estimates relative depth locally, and displays an incomplete surface
-using Gaussian primitives. Depth Anything V2 supplies a monocular depth
-prediction; its base relative-depth models are distinct from separately
-fine-tuned metric-depth models. The app's scale and camera assumptions are not
-classroom measurements. [Yang et al. 2024](https://arxiv.org/html/2406.09414v2)
+frame and displays an incomplete scene of Gaussian primitives, estimated locally by one
+of two models. Depth Anything V2 supplies a monocular depth prediction, from which the app
+builds a surface; its base relative-depth models are distinct from separately fine-tuned
+metric-depth models. [Yang et al. 2024](https://arxiv.org/html/2406.09414v2)
+SHARP predicts the primitives directly from the frame. It redraws visible surfaces and
+fills hidden ones with plausible content. [Mescheder et al. 2025](https://arxiv.org/abs/2512.10685)
+The app covers what it recognizes as unrecorded with a hatch; the recognition is
+incomplete, see [Measured quality](GAUSSIAN_SPLATS.md#measured-quality). The app's scale
+and camera assumptions are not classroom measurements.
 
 See [the implementation and setup guide](GAUSSIAN_SPLATS.md) for the exact
 current controls and bounds. This experiment does not train a multi-view scene,
@@ -89,7 +93,7 @@ The alternatives differ in the information they provide:
 | Captured 360 video | Look in different directions from the capture position | Looking around is not free positional movement; occlusions remain |
 | Synchronized multiple cameras | Switch among actually recorded viewpoints at a shared time | Coverage and synchronization still constrain interpretation |
 | Multi-view Gaussian reconstruction | Synthesize intermediate views within reconstructed coverage | Reconstruction errors and moving subjects require validation |
-| Videographr's single-frame depth splats | Small virtual changes around an inferred visible surface | No extra captured evidence, calibrated geometry or unseen surfaces |
+| Videographr's single-frame splats | Small virtual changes around an inferred visible surface | No extra captured evidence, calibrated geometry or unseen surfaces |
 
 This distinction is why Gaussian splats matter as a researchable interaction
 technique, not as a substitute for capture coverage. A future full multi-view
@@ -231,6 +235,7 @@ continuous surveillance.
 - Gold, B., and Windscheid, J. (2020). Observing 360-degree classroom videos - Effects of video type on presence, emotions, workload, classroom observations, and ratings of teaching quality. *Computers & Education*, 156, 103960. DOI: 10.1016/j.compedu.2020.103960.
 - Kerbl, B., Kopanas, G., Leimkühler, T., and Drettakis, G. (2023). 3D Gaussian Splatting for Real-Time Radiance Field Rendering. *ACM Transactions on Graphics*, 42(4), Article 139. DOI: 10.1145/3592433.
 - Yang, L., Kang, B., Huang, Z., Zhao, Z., Xu, X., Feng, J., and Zhao, H. (2024). Depth Anything V2. *NeurIPS 2024*. arXiv:2406.09414.
+- Mescheder, L., Dong, W., Li, S., Bai, X., Santos, M., Hu, P., Lecouat, B., Zhen, M., Delaunoy, A., Fang, T., Tsin, Y., Richter, S. R., and Koltun, V. (2025). Sharp Monocular View Synthesis in Less Than a Second. *ICLR 2026*. arXiv:2512.10685.
 
 Related repository contracts: [Scientific alpha](SCIENTIFIC_ALPHA.md),
 [evaluation guide](EVALUATION.md), and [implementation guide](GAUSSIAN_SPLATS.md).

@@ -98,6 +98,7 @@ struct AboutView: View {
                 FactRow(key: "Aussagenregister", value: "v\(EvidenceClaimRegistry.version)", mono: true)
                 FactRow(key: "Lizenz", value: "MIT-Lizenz")
                 FactRow(key: "Tiefenmodell", value: "Depth Anything V2 Small, falls enthalten, unter Apache-Lizenz 2.0")
+                FactRow(key: "SHARP", value: "Falls enthalten, nur für nicht kommerzielle Forschung. Von Dritten veränderte Fassung (sharp-mobile) des Modells von Apple: kleinere Bild-Encoder, vereinfachte Schichten, Gewichte mit 8 und 16 Bit. Apple unterstützt diese App nicht. Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement.")
             }
         }
     }

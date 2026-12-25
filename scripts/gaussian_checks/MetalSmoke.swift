@@ -1,12 +1,15 @@
 import Foundation
 import Metal
 
-guard let device = MTLCreateSystemDefaultDevice() else { print("SKIP: No Metal device"); exit(2) }
-let file = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
-guard let start = file.range(of: "#include <metal_stdlib>"),
-      let end = file.range(of: "\"\"\"", range: start.upperBound..<file.endIndex) else {
-    fatalError("Embedded Metal shader not found")
+/// Compiles the production shaders and pipelines. Exit code 2 means that there is no GPU.
+@main struct MetalSmoke {
+    @MainActor static func main() throws {
+        do {
+            let renderer = try GaussianRenderer()
+            print("PASS: production shaders and pipelines compiled on", renderer.device.name)
+        } catch GaussianRenderer.RendererError.unavailable {
+            print("SKIP: No Metal device")
+            exit(2)
+        }
+    }
 }
-let source = String(file[start.lowerBound..<end.lowerBound])
-let library = try device.makeLibrary(source: source, options: nil)
-print("PASS: Metal shader compiled on", device.name, library.functionNames)

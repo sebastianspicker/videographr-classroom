@@ -47,8 +47,25 @@ harness, physical-device validation, or scientific validation.
 
 The optional Gaussian perspective checks are not part of the gate. Run them
 manually when that feature changes:
-`python3 scripts/verify_gaussian_splats.py --require-model --require-metal`
+`python3 scripts/verify_gaussian_splats.py --require-model --require-metal` and
+`python3 scripts/verify_gaussian_splats.py --quality`
 (see [Gaussian perspective](docs/GAUSSIAN_SPLATS.md)).
+
+### Builds with SHARP
+
+A build that contains `SharpMobile.mlmodelc` may be passed on for non-commercial scientific
+research only. The license excludes product development and commercial use, also when the
+app is free. Such a build prints a warning. When you pass it on:
+
+- Give it only to people who use it for that research, and tell them about the limit.
+- Hand over the full text, `Models/SharpMobile-LICENSE.txt`, with the build. The copy inside
+  the app is not visible to its users.
+- Keep the SHARP entry under "Version und Lizenz" in Info. It contains the required
+  attribution and discloses that the model was changed.
+- Do not suggest that Apple endorses the app.
+
+Build public releases, such as an App Store version, without SHARP: they are open to
+uses outside research. This is a reading of the license, not legal advice.
 
 ## Review, tag, and publish
 

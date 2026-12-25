@@ -433,8 +433,10 @@ Its pure Gaussian geometry and permission policy live in `ExperimentalResearch`;
 frame extraction, local Core ML inference, Metal rendering and transient view
 state live in `Reflect/`. A single native generation slot bounds concurrent model
 allocations, and publication revalidates session, asset, paused time and consent.
-The source model is optionally prepared by a developer and bundled offline; the
-app has no model download or upload path. Scenes remain in memory and do not
+Up to two models are optionally prepared by a developer and bundled offline; the app
+prefers SHARP where system and memory allow it and otherwise uses the depth model. It has
+no model download or upload path. The renderer hatches what the recording camera could not
+see, judged by estimated depth. Scenes remain in memory and do not
 enter annotations, readiness, persistence or study exports. See
 [Gaussian perspective](GAUSSIAN_SPLATS.md) for setup, assumptions and limits.
 

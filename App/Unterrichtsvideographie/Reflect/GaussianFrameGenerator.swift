@@ -1,9 +1,8 @@
 import AVFoundation
 import CoreGraphics
-import CoreML
-import CoreVideo
 import ExperimentalResearch
 import Foundation
+import os
 import SessionCore
 
 struct GaussianFrameRequest: Identifiable, Equatable, Sendable {
@@ -59,9 +58,15 @@ enum GaussianLaunchPreparation {
 
 /// CGImage is immutable. This value only transfers a finished image and immutable geometry.
 struct GaussianFrameResult: @unchecked Sendable {
+    let id = UUID()
     let sourceImage: CGImage
     let actualTime: CMTime
-    let surface: GaussianDepthSurface
+    let scene: GaussianScene
+    let model: GaussianModel
+    /// Draw order for the recording camera, sorted here because it takes longer than a frame.
+    let sourceOrder: [UInt32]
+
+    var aspectRatio: Float { Float(sourceImage.width) / Float(sourceImage.height) }
 }
 
 enum GaussianFrameError: LocalizedError {
@@ -77,9 +82,9 @@ enum GaussianFrameError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelUnavailable:
-            return "Diese App-Version enthält kein lokales Tiefenmodell. Die experimentelle Perspektivansicht ist deshalb nicht verfügbar."
+            return "Diese App-Version enthält kein lokales Modell. Die experimentelle Perspektivansicht ist deshalb nicht verfügbar."
         case .unsupportedModel:
-            return "Das lokale Tiefenmodell hat ein nicht unterstütztes Ein- oder Ausgabeformat."
+            return "Das lokale Modell hat ein nicht unterstütztes Ein- oder Ausgabeformat."
         case .invalidFrame:
             return "Für diese Position konnte kein gültiges Videostandbild gelesen werden."
         case .invalidDepth:
@@ -111,8 +116,8 @@ enum GaussianGenerationStage: Sendable {
         switch self {
         case .waiting: return "Lokale Berechnung wird vorbereitet …"
         case .extractingFrame: return "Standbild wird aus der Aufnahme gelesen …"
-        case .preparingModel: return "Lokales Tiefenmodell wird vorbereitet …"
-        case .estimatingDepth: return "Relative Tiefe wird auf diesem Gerät geschätzt …"
+        case .preparingModel: return "Lokales Modell wird vorbereitet …"
+        case .estimatingDepth: return "Räumliche Tiefe wird auf diesem Gerät geschätzt …"
         case .buildingScene: return "Perspektivansicht wird aufgebaut …"
         }
     }
@@ -120,26 +125,23 @@ enum GaussianGenerationStage: Sendable {
 
 enum GaussianFrameGenerator {
     private static let gate = GaussianGenerationGate()
-    private static let models = GaussianModelCache<GaussianLoadedModel>()
-
-    /// The build compiles the optional model; an app without it has no such resource.
-    static var bundledModelURL: URL? {
-        Bundle.main.url(forResource: "DepthAnythingV2SmallF16", withExtension: "mlmodelc")
-    }
+    private static let logger = Logger(subsystem: "Videographr", category: "Perspective")
+    /// Longer side of the frame. Recordings of this app are 1920 × 1080.
+    private static let maximumFrameSize = CGSize(width: 1920, height: 1920)
 
     /// Releases the loaded model, also one that is still loading.
     static func discardCachedModel() {
-        models.discard()
+        GaussianInference.discardCachedModel()
     }
 
     /// Extraction, model loading, inference and geometry execute outside the main actor.
     /// Cancellation suppresses results even when native Core ML work is in flight.
     static func generate(
-        _ request: GaussianFrameRequest, modelURL: URL?,
+        _ request: GaussianFrameRequest, models: GaussianModels,
         isAuthorized: @escaping @MainActor @Sendable () -> Bool = { true },
         onProgress: @escaping @Sendable (GaussianGenerationStage) async -> Void = { _ in }
     ) async throws -> GaussianFrameResult {
-        guard let modelURL else { throw GaussianFrameError.modelUnavailable }
+        guard !models.isEmpty else { throw GaussianFrameError.modelUnavailable }
         await onProgress(.waiting)
         await gate.acquire()
         do {
@@ -150,55 +152,24 @@ enum GaussianFrameGenerator {
                 await onProgress(.extractingFrame)
                 try Task.checkCancellation()
                 guard await isAuthorized() else { throw CancellationError() }
-                // Model preparation reads no recording data, so it overlaps frame extraction.
-                // Core ML loading ignores cancellation; an early exit still awaits it while
-                // holding the gate, and the loaded model stays cached for a retry.
-                async let preparedModel = loadModel(at: modelURL)
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: request.mediaURL))
+                let asset = AVURLAsset(url: request.mediaURL)
+                let generator = AVAssetImageGenerator(asset: asset)
                 generator.appliesPreferredTrackTransform = true
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = .zero
-                generator.maximumSize = CGSize(width: 1280, height: 1280)
+                generator.maximumSize = maximumFrameSize
                 let frame = try await generator.image(at: request.time)
                 try Task.checkCancellation()
                 guard frame.image.width > 1, frame.image.height > 1,
+                      (0.1...10).contains(Float(frame.image.width) / Float(frame.image.height)),
                       frame.actualTime.isNumeric, frame.actualTime.seconds.isFinite
                 else { throw GaussianFrameError.invalidFrame }
-                await onProgress(.preparingModel)
-                let model = try await preparedModel.model
+                let focalLength = await focalLength35mm(of: asset)
+                let (scene, model) = try await makeScene(from: frame.image, focalLength35mm: focalLength, models: models,
+                                                         isAuthorized: isAuthorized, onProgress: onProgress)
+                let order = scene.drawOrder(forward: SIMD3(0, 0, 1))
                 try Task.checkCancellation()
-                guard let constraint = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
-                      constraint.pixelsWide > 1, constraint.pixelsHigh > 1,
-                      constraint.pixelsWide <= 4096, constraint.pixelsHigh <= 4096,
-                      constraint.pixelFormatType == kCVPixelFormatType_32BGRA
-                else { throw GaussianFrameError.unsupportedModel }
-                let input = try makeImageBuffer(frame.image, constraint: constraint)
-                let features = try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: input)])
-                try Task.checkCancellation()
-                await onProgress(.estimatingDepth)
-                try Task.checkCancellation()
-                guard await isAuthorized() else { throw CancellationError() }
-                let prediction = try await model.prediction(from: features)
-                try Task.checkCancellation()
-                guard let depth = prediction.featureValue(for: "depth")?.imageBufferValue else {
-                    throw GaussianFrameError.unsupportedModel
-                }
-                await onProgress(.buildingScene)
-                let aspect = Float(frame.image.width) / Float(frame.image.height)
-                guard (0.1...10).contains(aspect) else { throw GaussianFrameError.invalidFrame }
-                let width = max(2, Int(sqrt(Float(GaussianDepthSurface.maximumPointCount) * aspect)))
-                let height = max(2, min(Int(Float(width) / aspect), GaussianDepthSurface.maximumPointCount / width))
-                let colors = try sampleColors(frame.image, width: width, height: height)
-                let samples = try sampleDepth(depth, width: width, height: height)
-                try Task.checkCancellation()
-                let surface: GaussianDepthSurface
-                do {
-                    surface = try GaussianDepthSurface.make(
-                        width: width, height: height, rgba: colors, inverseDepth: samples, aspectRatio: aspect
-                    )
-                } catch { throw GaussianFrameError.invalidDepth }
-                try Task.checkCancellation()
-                return GaussianFrameResult(sourceImage: frame.image, actualTime: frame.actualTime, surface: surface)
+                return GaussianFrameResult(sourceImage: frame.image, actualTime: frame.actualTime, scene: scene, model: model, sourceOrder: order)
             }
             let result = try await withTaskCancellationHandler {
                 let result = try await worker.value
@@ -215,118 +186,44 @@ enum GaussianFrameGenerator {
         }
     }
 
-    private static func loadModel(at modelURL: URL) async throws -> GaussianLoadedModel {
-        if let cached = models.model(for: modelURL) { return cached }
-        let token = models.beginLoading()
-        let loadURL = modelURL.pathExtension == "mlmodelc" ? modelURL : try await compiledCopy(of: modelURL)
-        let configuration = MLModelConfiguration()
-        #if targetEnvironment(simulator)
-        // Simulator accelerator backends can return a zero depth image
-        // without an inference error. Use the validated CPU path there;
-        // physical devices retain their available hardware acceleration.
-        configuration.computeUnits = .cpuOnly
-        #else
-        configuration.computeUnits = .all
-        #endif
-        let loaded = GaussianLoadedModel(model: try await MLModel.load(contentsOf: loadURL, configuration: configuration))
-        models.insert(loaded, for: modelURL, token: token)
-        return loaded
-    }
-
-    /// The app never gets here: its bundle holds the compiled model. The check scripts pass the
-    /// package and share one compiled copy, which a newer package replaces.
-    private static func compiledCopy(of package: URL) async throws -> URL {
-        let files = FileManager.default
-        let folder = try files.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("VideographrPerspectiveModel", isDirectory: true)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-        let copy = folder.appendingPathComponent(package.deletingPathExtension().lastPathComponent)
-            .appendingPathExtension("mlmodelc")
-        func changed(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        if let compiledAt = changed(copy), let packagedAt = changed(package), compiledAt > packagedAt { return copy }
-        let fresh = try await MLModel.compileModel(at: package)
-        if files.fileExists(atPath: copy.path) {
-            _ = try files.replaceItemAt(copy, withItemAt: fresh)
-        } else {
-            try files.moveItem(at: fresh, to: copy)
-        }
-        return copy
-    }
-
-    private static func makeImageBuffer(_ image: CGImage, constraint: MLImageConstraint) throws -> CVPixelBuffer {
-        var optionalBuffer: CVPixelBuffer?
-        let attributes = [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary
-        guard CVPixelBufferCreate(
-            kCFAllocatorDefault, constraint.pixelsWide, constraint.pixelsHigh,
-            constraint.pixelFormatType, attributes, &optionalBuffer
-        ) == kCVReturnSuccess, let buffer = optionalBuffer
-        else { throw GaussianFrameError.invalidFrame }
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer), width: constraint.pixelsWide,
-            height: constraint.pixelsHigh, bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        ) else { throw GaussianFrameError.invalidFrame }
-        // Explicit stretch: depth UVs and colour UVs always refer to the entire same frame.
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: constraint.pixelsWide, height: constraint.pixelsHigh))
-        return buffer
-    }
-
-    private static func sampleColors(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        try rgba.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(
-                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { throw GaussianFrameError.invalidFrame }
-            context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        return rgba
-    }
-
-    private static func sampleDepth(_ buffer: CVPixelBuffer, width: Int, height: Int) throws -> [Float] {
-        let format = CVPixelBufferGetPixelFormatType(buffer)
-        guard format == kCVPixelFormatType_OneComponent16Half || format == kCVPixelFormatType_OneComponent32Float,
-              CVPixelBufferGetWidth(buffer) > 1, CVPixelBufferGetHeight(buffer) > 1,
-              !CVPixelBufferIsPlanar(buffer)
-        else { throw GaussianFrameError.unsupportedModel }
-        CVPixelBufferLockBaseAddress(buffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw GaussianFrameError.invalidDepth }
-        let depthWidth = CVPixelBufferGetWidth(buffer)
-        let depthHeight = CVPixelBufferGetHeight(buffer)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let isHalf = format == kCVPixelFormatType_OneComponent16Half
-        let columns = (0..<width).map { column in
-            min(depthWidth - 1, Int((Float(column) + 0.5) / Float(width) * Float(depthWidth)))
-        }
-        var samples: [Float] = []
-        samples.reserveCapacity(width * height)
-        for row in 0..<height {
-            try Task.checkCancellation()
-            let depthRow = min(depthHeight - 1, Int((Float(row) + 0.5) / Float(height) * Float(depthHeight)))
-            let rowBase = base + depthRow * stride
-            if isHalf {
-                let values = rowBase.assumingMemoryBound(to: Float16.self)
-                for column in columns { samples.append(Float(values[column])) }
-            } else {
-                let values = rowBase.assumingMemoryBound(to: Float.self)
-                for column in columns { samples.append(values[column]) }
+    /// Uses the best model that this device can run now. If SHARP fails, the depth model still
+    /// gives a view; a cancelled or no longer authorized request never falls back.
+    static func makeScene(
+        from image: CGImage, focalLength35mm: Float?, models: GaussianModels,
+        availableMemory: UInt64 = GaussianModels.availableMemory(),
+        isAuthorized: @escaping @MainActor @Sendable () -> Bool = { true },
+        onProgress: @escaping @Sendable (GaussianGenerationStage) async -> Void = { _ in }
+    ) async throws -> (GaussianScene, GaussianModel) {
+        let candidates = models.usable(availableMemory: availableMemory)
+        guard !candidates.isEmpty else { throw GaussianFrameError.insufficientMemory }
+        var failure: Error = GaussianFrameError.modelUnavailable
+        for (model, url) in candidates {
+            do {
+                await onProgress(.preparingModel)
+                try Task.checkCancellation()
+                guard await isAuthorized() else { throw CancellationError() }
+                return (try await GaussianInference.scene(from: image, focalLength35mm: focalLength35mm, model: model, url: url,
+                                                          processorOnly: models.processorOnly, isAuthorized: isAuthorized, onProgress: onProgress), model)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Otherwise a failed SHARP run looks like one that was never tried.
+                logger.error("\(model.resourceName, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                failure = error
             }
         }
-        return samples
+        throw failure
     }
-}
 
-/// The generation gate admits one pipeline at a time, so a cached model is never
-/// used concurrently even though Core ML types are not declared Sendable.
-private struct GaussianLoadedModel: @unchecked Sendable {
-    let model: MLModel
+    /// The lens as 35 mm equivalent, which iPhone videos and this app's own recordings name.
+    private static func focalLength35mm(of asset: AVAsset) async -> Float? {
+        var items = (try? await asset.load(.metadata)) ?? []
+        for track in (try? await asset.loadTracks(withMediaType: .video)) ?? [] { items += (try? await track.load(.metadata)) ?? [] }
+        for item in AVMetadataItem.metadataItems(from: items, filteredByIdentifier: AVMetadataIdentifier(GaussianLens.metadataIdentifier)) {
+            if let value = try? await item.load(.numberValue) { return value.floatValue }
+        }
+        return nil
+    }
 }
 
 /// One native pipeline at a time, including cancelled operations still finishing in Core ML.

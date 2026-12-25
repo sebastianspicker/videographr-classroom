@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import ExperimentalResearch
 import Foundation
 import GuidanceEngine
 import QuartzCore
@@ -90,6 +91,23 @@ final class CaptureSessionController: NSObject {
     static func removeRecordingLimits(from output: AVCaptureMovieFileOutput) {
         output.maxRecordedDuration = .invalid
         output.maxRecordedFileSize = 0
+    }
+
+    /// The lens as 35 mm equivalent, as the iPhone camera writes it, so that the perspective view
+    /// in Reflexion knows the field of view. It names no device, place or person.
+    func lensMetadata() -> [AVMetadataItem]? {
+        guard let device = session.inputs.lazy.compactMap({ ($0 as? AVCaptureDeviceInput)?.device }).first(where: { $0.hasMediaType(.video) })
+        else { return nil }
+        let format = device.activeFormat, size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        guard size.height > 0, let focalLength = GaussianLens.focalLength35mm(
+            horizontalDegrees: device.isGeometricDistortionCorrectionEnabled ? format.geometricDistortionCorrectedVideoFieldOfView : format.videoFieldOfView,
+            aspectRatio: Float(size.width) / Float(size.height)
+        ) else { return nil }
+        let item = AVMutableMetadataItem()
+        item.identifier = AVMetadataIdentifier(GaussianLens.metadataIdentifier)
+        item.dataType = kCMMetadataBaseDataType_Float32 as String
+        item.value = NSNumber(value: focalLength)
+        return [item]
     }
 
     struct StartRequest {
@@ -205,6 +223,7 @@ final class CaptureSessionController: NSObject {
             }
 
             Self.removeRecordingLimits(from: movieOutput)
+            movieOutput.metadata = self.lensMetadata()
             self.recording = Recording(
                 transaction: request.transaction,
                 artifacts: request.artifacts,

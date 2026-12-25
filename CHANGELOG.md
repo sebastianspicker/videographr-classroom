@@ -63,6 +63,11 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 - The operator pseudonym starts empty and is required for an override. It is no longer
   taken from the participant group.
 - Optional experimental perspective view of one paused frame, only with a bundled model.
+  It uses the SHARP model where it is installed and the device can run it, and otherwise a
+  finer depth surface. Views follow the lens of the recording, colors blend in linear
+  light, and area the recording camera could not see is hatched. SHARP is licensed for
+  non-commercial research only; its license sets conditions for passing on a build.
+- Recordings store the 35 mm equivalent focal length of the lens in the video file.
 - Added a privacy manifest and clearer camera and microphone texts.
 - A running take continues while the app is only briefly inactive (Control
   Center, Notification Center, system alerts, Siri). Backgrounding and capture

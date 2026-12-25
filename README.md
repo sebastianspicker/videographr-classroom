@@ -81,9 +81,11 @@ stores separately labeled, rule-based hypotheses only when protocol metadata is 
 Those hypotheses do not determine recording readiness, consent, export authority, or
 reflection content.
 
-If a developer bundles a depth model, experimental mode can also show one paused
+If a developer bundles a local model, experimental mode can also show one paused
 frame of a video from slightly different angles. The depth is estimated from a
-single image and not measured. See [Gaussian perspective](docs/GAUSSIAN_SPLATS.md).
+single image and not measured. Two models are supported; SHARP, which gave the better views in most tests, is
+licensed for non-commercial research only; passing on a build with it has conditions.
+See [Gaussian perspective](docs/GAUSSIAN_SPLATS.md#sharp).
 
 ## Limitations
 

@@ -11,6 +11,20 @@ import XCTest
 /// The experimental still perspective from the real generator to the hosted sheet, on a synthetic
 /// recording. The generator test proves no pixels of the interface.
 final class ScientificVideoSnapshotTests: XCTestCase {
+    func testSharpComesFirstAndOnlyWithEnoughMemory() {
+        let sharp = URL(fileURLWithPath: "/sharp"), depth = URL(fileURLWithPath: "/depth")
+        let both = GaussianModels(urls: [.sharp: sharp, .depth: depth])
+        XCTAssertEqual(both.usable(availableMemory: GaussianModels.sharpMemory).map(\.0), [.sharp, .depth])
+        XCTAssertEqual(both.usable(availableMemory: GaussianModels.sharpMemory - 1).map(\.0), [.depth])
+        XCTAssertTrue(GaussianModels(urls: [.sharp: sharp]).usable(availableMemory: 0).isEmpty)
+        XCTAssertTrue(GaussianModels(urls: [:]).isEmpty)
+        XCTAssertEqual(both.savingMemory.usable(availableMemory: .max).map(\.0), [.depth])
+        XCTAssertEqual(GaussianModels(urls: [.sharp: sharp]).savingMemory.usable(availableMemory: .max).map(\.0), [.sharp])
+        #if targetEnvironment(simulator)
+        XCTAssertNil(GaussianModels.bundled.urls[.sharp], "The Simulator never offers SHARP.")
+        #endif
+    }
+
     /// Exercises the actual iOS pipeline without presenting content or depending on
     /// the host app's authentication dialog/scene activation. It proves no UI pixels.
     @MainActor
@@ -18,7 +32,7 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         let (appStore, playback, asset, url) = try await makeGaussianFixture()
         defer { playback.stop() }
         let request = try await prepareGaussianRequest(appStore, playback: playback, asset: asset, url: url)
-        let modelURL = try XCTUnwrap(GaussianFrameGenerator.bundledModelURL)
+        let models = GaussianModels.bundled.savingMemory
         let baseline = appStore.session
         let isAuthorized: @MainActor @Sendable () -> Bool = {
             appStore.session.id == request.sessionID
@@ -30,7 +44,7 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         XCTAssertTrue(isAuthorized())
         let result = try await withThrowingTaskGroup(of: GaussianFrameResult.self) { group in
             group.addTask {
-                try await GaussianFrameGenerator.generate(request, modelURL: modelURL, isAuthorized: isAuthorized)
+                try await GaussianFrameGenerator.generate(request, models: models, isAuthorized: isAuthorized)
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(120))
@@ -46,10 +60,12 @@ final class ScientificVideoSnapshotTests: XCTestCase {
         XCTAssertEqual(result.sourceImage.width, 320)
         XCTAssertEqual(result.sourceImage.height, 180)
         XCTAssertEqual(result.actualTime.seconds, request.time.seconds, accuracy: 1.0 / 30 + 0.001)
-        XCTAssertEqual(result.surface.aspectRatio, 320.0 / 180, accuracy: 0.0001)
-        XCTAssertFalse(result.surface.points.isEmpty)
-        XCTAssertLessThanOrEqual(result.surface.points.count, GaussianDepthSurface.maximumPointCount)
-        XCTAssertTrue(result.surface.points.allSatisfy { point in
+        XCTAssertEqual(result.model, .depth, "This test runs the depth model.")
+        guard case let .surface(surface) = result.scene else { return XCTFail("The depth model builds a surface.") }
+        XCTAssertEqual(surface.aspectRatio, 320.0 / 180, accuracy: 0.0001)
+        XCTAssertEqual(surface.points.count, 518 * 392)
+        XCTAssertEqual(result.sourceOrder.count, surface.points.count)
+        XCTAssertTrue(surface.points.allSatisfy { point in
             [point.x, point.y, point.z, point.sigma, point.red, point.green, point.blue, point.opacity].allSatisfy(\.isFinite)
                 && point.z > 0 && point.sigma > 0
                 && [point.red, point.green, point.blue, point.opacity].allSatisfy { (0...1).contains($0) }
@@ -141,7 +157,7 @@ final class ScientificVideoSnapshotTests: XCTestCase {
 
     @MainActor
     private func makeGaussianFixture() async throws -> (AppStore, ReflectionPlaybackModel, SessionMediaAsset, URL) {
-        guard GaussianFrameGenerator.bundledModelURL != nil else {
+        guard GaussianModels.bundled.urls[.depth] != nil else {
             if ProcessInfo.processInfo.environment["GAUSSIAN_REQUIRE_MODEL"] == "1" {
                 XCTFail("The required pinned local model is not bundled.")
                 throw GaussianHostedTestError.modelMissing

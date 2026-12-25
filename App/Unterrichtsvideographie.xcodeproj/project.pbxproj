@@ -20,6 +20,9 @@
 		D70000000000000000000021 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70000000000000000000022 /* Brand.swift */; };
 		F91000000000000000000001 /* GaussianFrameGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91000000000000000000002 /* GaussianFrameGenerator.swift */; };
 		F91000000000000000000003 /* GaussianMetalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91000000000000000000004 /* GaussianMetalView.swift */; };
+		F92000000000000000000005 /* GaussianInference.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92000000000000000000006 /* GaussianInference.swift */; };
+		F92000000000000000000003 /* GaussianRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92000000000000000000004 /* GaussianRenderer.swift */; };
+		F92000000000000000000001 /* GaussianShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92000000000000000000002 /* GaussianShaders.swift */; };
 		F91000000000000000000005 /* GaussianExplorationSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F91000000000000000000006 /* GaussianExplorationSheet.swift */; };
 		E02BE2F74F604D3FB8A8AF49 /* VisionClassroomAnalyzer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49551A8FD3C24FC099B69B62 /* VisionClassroomAnalyzer.swift */; };
 		B20000000000000000000001 /* VisionPeopleObservation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* VisionPeopleObservation.swift */; };
@@ -108,6 +111,9 @@
 		D70000000000000000000022 /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
 		F91000000000000000000002 /* GaussianFrameGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianFrameGenerator.swift; sourceTree = "<group>"; };
 		F91000000000000000000004 /* GaussianMetalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianMetalView.swift; sourceTree = "<group>"; };
+		F92000000000000000000006 /* GaussianInference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianInference.swift; sourceTree = "<group>"; };
+		F92000000000000000000004 /* GaussianRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianRenderer.swift; sourceTree = "<group>"; };
+		F92000000000000000000002 /* GaussianShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianShaders.swift; sourceTree = "<group>"; };
 		F91000000000000000000006 /* GaussianExplorationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GaussianExplorationSheet.swift; sourceTree = "<group>"; };
 		49551A8FD3C24FC099B69B62 /* VisionClassroomAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionClassroomAnalyzer.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* VisionPeopleObservation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionPeopleObservation.swift; sourceTree = "<group>"; };
@@ -355,6 +361,9 @@
 			children = (
 				F91000000000000000000002 /* GaussianFrameGenerator.swift */,
 				F91000000000000000000004 /* GaussianMetalView.swift */,
+				F92000000000000000000006 /* GaussianInference.swift */,
+				F92000000000000000000004 /* GaussianRenderer.swift */,
+				F92000000000000000000002 /* GaussianShaders.swift */,
 				F91000000000000000000006 /* GaussianExplorationSheet.swift */,
 				00BFCDC6D974A2E0295355B8 /* ReflectionPlaybackModel.swift */,
 				FFDECC799734445AB773C773 /* ReflectView.swift */,
@@ -524,6 +533,9 @@
 			files = (
 				F91000000000000000000001 /* GaussianFrameGenerator.swift in Sources */,
 				F91000000000000000000003 /* GaussianMetalView.swift in Sources */,
+				F92000000000000000000005 /* GaussianInference.swift in Sources */,
+				F92000000000000000000003 /* GaussianRenderer.swift in Sources */,
+				F92000000000000000000001 /* GaussianShaders.swift in Sources */,
 				F91000000000000000000005 /* GaussianExplorationSheet.swift in Sources */,
 				398874911B1F220853E342B6 /* ReflectionPlaybackModel.swift in Sources */,
 				E02BE2F74F604D3FB8A8AF49 /* VisionClassroomAnalyzer.swift in Sources */,
